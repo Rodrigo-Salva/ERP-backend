@@ -64,6 +64,12 @@ export function salesSheets(summary: SalesSummary): Sheet[] {
               line('Costo de lo vendido', summary.cost, 'money'),
               line('Ganancia', summary.profit, 'money'),
             ]),
+        ...(summary.netProfit === undefined
+          ? []
+          : [
+              line('Gastos', summary.expenses, 'money'),
+              line('Ganancia neta', summary.netProfit, 'money'),
+            ]),
       ],
     },
     {

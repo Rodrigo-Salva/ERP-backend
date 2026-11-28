@@ -68,10 +68,30 @@ export class SalesReportService {
     let earnings = {};
     if (this.domain.costs(member)) {
       const cost = await this.netCost(where, returnsWhere);
-      earnings = { cost, profit: netExcludingTax.minus(cost) };
+      const profit = netExcludingTax.minus(cost);
+      earnings = { cost, profit };
+      // Los gastos son de la tienda, no de un vendedor: al filtrar por usuario no se restan.
+      if (!own.actorId) {
+        const spent = await this.domain.db.expense.aggregate({
+          where: { ...base, occurredAt: dates(q) },
+          _sum: { amount: true },
+        });
+        const expenses = dec(spent._sum.amount);
+        earnings = {
+          cost,
+          profit,
+          expenses,
+          netProfit: profit.minus(expenses),
+        };
+      }
     }
     return {
-      ...(earnings as { cost?: Prisma.Decimal; profit?: Prisma.Decimal }),
+      ...(earnings as {
+        cost?: Prisma.Decimal;
+        profit?: Prisma.Decimal;
+        expenses?: Prisma.Decimal;
+        netProfit?: Prisma.Decimal;
+      }),
       byMethod: methods.map((m) => ({
         method: m.methodName,
         total: Number(m._sum.amount ?? 0),

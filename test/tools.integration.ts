@@ -215,6 +215,28 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       netTotal: '80',
       cost: '54',
       profit: '26',
+      expenses: '0',
+      netProfit: '26',
+    });
+    const category = await prisma.expenseCategory.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    await post(
+      'expenses',
+      {
+        branchId: register.branchId,
+        categoryId: category.id,
+        amount: '30.00',
+        description: 'Alquiler',
+        occurredAt: new Date().toISOString(),
+      },
+      `key-${randomUUID()}`,
+    ).expect(201);
+    // Gastar más de lo ganado deja la ganancia neta en negativo.
+    expect((await get('reports/sales').expect(200)).body).toMatchObject({
+      profit: '26',
+      expenses: '30',
+      netProfit: '-4',
     });
   });
 
