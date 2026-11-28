@@ -333,6 +333,15 @@ npm run db:restore -- backups/erp-erp_dev-20261030T120000Z.dump
 npm run db:backup:verify          # respalda, restaura en una base temporal y compara conteos
 ```
 
+**Respaldo automático (Windows):**
+
+```powershell
+.\scripts\schedule-backup.ps1 -At 20:00 -CopyTo E:\respaldos-tendio
+.\scripts\schedule-backup.ps1 -Remove     # para quitarlo
+```
+
+Crea una tarea diaria; si el equipo estaba apagado a esa hora, respalda al encenderlo (con la sesión de Windows iniciada y PostgreSQL en marcha). `-CopyTo` guarda `BACKUP_COPY_DIR` en `.env` y deja una segunda copia ahí: usa un USB, otra unidad o una carpeta sincronizada. Cada resultado queda en `backups/backup.log`; revísalo de vez en cuando, porque un fallo no avisa en pantalla. El respaldo contiene todos los datos de la tienda sin cifrar.
+
 - La contraseña viaja por `PGPASSWORD`, nunca en la línea de comandos. `backups/` no se versiona.
 - **Retención:** se conservan las últimas `BACKUP_RETENTION` copias (14 por omisión); `BACKUP_DIR` cambia la carpeta.
 - `db:restore` exige un destino explícito y se niega a sobrescribir la base de origen salvo con `CONFIRM_OVERWRITE=yes`.

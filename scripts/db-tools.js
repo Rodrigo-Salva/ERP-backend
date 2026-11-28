@@ -7,10 +7,20 @@
  *
  * Variables: DATABASE_URL (origen), RESTORE_DATABASE_URL (destino explícito de restore),
  * BACKUP_DIR (por defecto backups/), BACKUP_RETENTION (copias a conservar; 14),
+ * BACKUP_COPY_DIR (segunda copia fuera del equipo: USB, unidad de red o carpeta sincronizada),
  * PG_BIN (carpeta de pg_dump/pg_restore/psql si no están en PATH).
+ * Cada respaldo y cada fallo quedan anotados en <BACKUP_DIR>/backup.log.
  * Las contraseñas se pasan por PGPASSWORD, nunca en la línea de comandos. */
 const { spawnSync } = require('node:child_process');
-const { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } = require('node:fs');
+const {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+} = require('node:fs');
 const { join, resolve } = require('node:path');
 
 try {
@@ -19,7 +29,22 @@ try {
   /* dotenv es opcional si las variables ya están definidas */
 }
 
+const backupDirectory = () => resolve(process.env.BACKUP_DIR ?? join(__dirname, '../backups'));
+// El respaldo programado no tiene consola a la vista: el resultado queda en este archivo.
+const log = (message) => {
+  try {
+    mkdirSync(backupDirectory(), { recursive: true, mode: 0o700 });
+    appendFileSync(
+      join(backupDirectory(), 'backup.log'),
+      `${new Date().toISOString()} ${message.replace(/\s+/g, ' ').trim()}\n`,
+    );
+  } catch {
+    /* si no se puede anotar, queda el mensaje en la consola */
+  }
+};
+
 const fail = (message) => {
+  log(`ERROR ${message}`);
   process.stderr.write(`${message}\n`);
   process.exit(1);
 };
@@ -57,19 +82,39 @@ const conn = (db, database = db.database) => [
 const sql = (db, database, statement) =>
   run('psql', [...conn(db, database), '--no-psqlrc', '--tuples-only', '--no-align', '-c', statement], db, { capture: true }).trim();
 
-function backup(db) {
-  const directory = resolve(process.env.BACKUP_DIR ?? join(__dirname, '../backups'));
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, 'Z');
-  const file = join(directory, `erp-${db.database}-${stamp}.dump`);
-  run('pg_dump', [...conn(db), '--format=custom', '--no-owner', '--file', file], db);
+/** Borra las copias antiguas de esta base y devuelve cuántas quedan. */
+function prune(directory, database) {
   const retention = Number(process.env.BACKUP_RETENTION ?? 14);
   const copies = readdirSync(directory)
-    .filter((name) => name.startsWith(`erp-${db.database}-`) && name.endsWith('.dump'))
+    .filter((name) => name.startsWith(`erp-${database}-`) && name.endsWith('.dump'))
     .map((name) => ({ name, time: statSync(join(directory, name)).mtimeMs }))
     .sort((a, b) => b.time - a.time);
   for (const old of copies.slice(retention)) unlinkSync(join(directory, old.name));
-  process.stdout.write(`Respaldo creado: ${file}\nCopias conservadas: ${Math.min(copies.length, retention)} (retención ${retention})\n`);
+  return Math.min(copies.length, retention);
+}
+
+function backup(db) {
+  const directory = backupDirectory();
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, 'Z');
+  const name = `erp-${db.database}-${stamp}.dump`;
+  const file = join(directory, name);
+  run('pg_dump', [...conn(db), '--format=custom', '--no-owner', '--file', file], db);
+  const kept = prune(directory, db.database);
+  process.stdout.write(`Respaldo creado: ${file}\nCopias conservadas: ${kept}\n`);
+  log(`OK ${file}`);
+  const external = process.env.BACKUP_COPY_DIR;
+  if (external) {
+    try {
+      mkdirSync(external, { recursive: true });
+      copyFileSync(file, join(external, name));
+      prune(external, db.database);
+    } catch (error) {
+      fail(`El respaldo local se creó, pero no se pudo copiar a ${external}: ${error.message}`);
+    }
+    process.stdout.write(`Copiado a: ${join(external, name)}\n`);
+    log(`OK copia en ${external}`);
+  }
   return file;
 }
 
