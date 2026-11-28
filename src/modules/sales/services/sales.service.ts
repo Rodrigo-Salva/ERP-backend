@@ -7,7 +7,11 @@ import {
 } from '@nestjs/common';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { dates, PageInput, paging, toText } from '../../../common/domain/input';
-import { Membership, Prisma } from '../../../generated/prisma/client';
+import {
+  Membership,
+  Organization,
+  Prisma,
+} from '../../../generated/prisma/client';
 import { InventoryService } from '../../inventory/services/inventory.service';
 import { CashService } from '../../cash/services/cash.service';
 import { lineTotals } from '../domain/calculations';
@@ -21,6 +25,30 @@ const escapeHtml = (text: unknown) =>
         c
       ]!,
   );
+/** Precio por unidad: el de mayor si la cantidad alcanza el mínimo. */
+const unitPrice = (
+  variant: {
+    price: Prisma.Decimal;
+    wholesalePrice: Prisma.Decimal | null;
+    wholesaleMinQty: Prisma.Decimal | null;
+  },
+  quantity: Prisma.Decimal,
+) =>
+  variant.wholesalePrice &&
+  variant.wholesaleMinQty &&
+  quantity.gte(variant.wholesaleMinQty)
+    ? variant.wholesalePrice
+    : variant.price;
+const lineName = (
+  variant: { isDefault: boolean; name: string; product: { name: string } },
+  presentation: { name: string } | null,
+) =>
+  [
+    variant.isDefault
+      ? variant.product.name
+      : `${variant.product.name} - ${variant.name}`,
+    ...(presentation ? [`(${presentation.name})`] : []),
+  ].join(' ');
 @Injectable()
 export class SalesService {
   constructor(
@@ -36,6 +64,91 @@ export class SalesService {
   ) {
     if (discount.gt(limit) && !this.domain.allowed(member, 'sales.discount'))
       throw new ForbiddenException('Descuento no autorizado');
+  }
+  private async checkCredit(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    customerId: string | null,
+    credit: Prisma.Decimal,
+  ) {
+    if (!customerId)
+      throw new BadRequestException('Para fiar, la venta necesita un cliente');
+    const customer = await tx.customer.findFirstOrThrow({
+      where: { id: customerId, organizationId: actor.organizationId },
+    });
+    if (customer.archivedAt)
+      throw new ConflictException('El cliente está archivado');
+    if (!customer.creditLimit) return;
+    const owed = await this.domain.customerBalance(
+      tx,
+      actor.organizationId,
+      customerId,
+    );
+    if (owed.plus(credit).gt(customer.creditLimit))
+      throw new ConflictException(
+        `El fiado supera el límite del cliente (debe ${owed.toString()} de ${customer.creditLimit.toString()})`,
+      );
+  }
+  /** Líneas con nombre, precio vigente e importes; lo comparten ventas y cotizaciones. */
+  async priceLines(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    member: Membership,
+    input: SaleInput['lines'],
+    settings: Organization,
+  ) {
+    if (
+      new Set(input.map((l) => `${l.variantId}:${l.presentationId ?? ''}`))
+        .size !== input.length
+    )
+      throw new BadRequestException('Artículo duplicado');
+    const lines = [];
+    for (const line of input) {
+      const variant = await this.domain.variant(
+        tx,
+        actor.organizationId,
+        line.variantId,
+      );
+      const presentation = line.presentationId
+        ? await tx.productPresentation.findFirst({
+            where: {
+              id: line.presentationId,
+              organizationId: actor.organizationId,
+              variantId: variant.id,
+              archivedAt: null,
+            },
+          })
+        : null;
+      if (line.presentationId && !presentation)
+        throw new NotFoundException('Presentación no encontrada');
+      // Las cajas y paquetes se venden enteros.
+      const quantity = this.domain.quantity(
+        line.quantity,
+        presentation ? 0 : variant.product.unit.precision,
+      );
+      const price = presentation?.price ?? unitPrice(variant, quantity);
+      const discountRate = new Prisma.Decimal(line.discountRate);
+      this.checkDiscount(member, discountRate, settings.discountLimit);
+      lines.push({
+        organizationId: actor.organizationId,
+        variantId: variant.id,
+        sku: variant.sku,
+        name: lineName(variant, presentation),
+        factor: presentation?.factor ?? new Prisma.Decimal(1),
+        quantity,
+        price,
+        discountRate,
+        ...lineTotals(
+          price,
+          quantity,
+          discountRate,
+          settings.taxRate,
+          settings.taxIncluded,
+          settings.moneyPrecision,
+        ),
+      });
+    }
+    return lines;
   }
   create(actor: Actor, body: SaleInput) {
     return this.domain.run(
@@ -65,46 +178,16 @@ export class SalesService {
           }))
         )
           throw new NotFoundException('Cliente no encontrado');
-        if (
-          new Set(body.lines.map((l) => l.variantId)).size !== body.lines.length
-        )
-          throw new BadRequestException('Artículo duplicado');
         const settings = await tx.organization.findUniqueOrThrow({
           where: { id: actor.organizationId },
         });
-        const lines = [];
-        for (const line of body.lines) {
-          const variant = await this.domain.variant(
-            tx,
-            actor.organizationId,
-            line.variantId,
-          );
-          const quantity = this.domain.quantity(
-            line.quantity,
-            variant.product.unit.precision,
-          );
-          const discountRate = new Prisma.Decimal(line.discountRate);
-          this.checkDiscount(member, discountRate, settings.discountLimit);
-          lines.push({
-            organizationId: actor.organizationId,
-            variantId: variant.id,
-            sku: variant.sku,
-            name: variant.isDefault
-              ? variant.product.name
-              : `${variant.product.name} - ${variant.name}`,
-            quantity,
-            price: variant.price,
-            discountRate,
-            ...lineTotals(
-              variant.price,
-              quantity,
-              discountRate,
-              settings.taxRate,
-              settings.taxIncluded,
-              settings.moneyPrecision,
-            ),
-          });
-        }
+        const lines = await this.priceLines(
+          tx,
+          actor,
+          member,
+          body.lines,
+          settings,
+        );
         const created = await tx.sale.create({
           data: {
             organizationId: actor.organizationId,
@@ -159,8 +242,24 @@ export class SalesService {
             line.variantId,
           );
           this.checkDiscount(member, line.discountRate, settings.discountLimit);
+          const presentation = line.factor.eq(1)
+            ? null
+            : await tx.productPresentation.findFirst({
+                where: {
+                  organizationId: actor.organizationId,
+                  variantId: variant.id,
+                  factor: line.factor,
+                  archivedAt: null,
+                },
+              });
+          if (!line.factor.eq(1) && !presentation)
+            throw new ConflictException(
+              'La presentación ya no está disponible',
+            );
+          const price =
+            presentation?.price ?? unitPrice(variant, line.quantity);
           const calculated = lineTotals(
-            variant.price,
+            price,
             line.quantity,
             line.discountRate,
             settings.taxRate,
@@ -174,7 +273,7 @@ export class SalesService {
             member,
             sale.warehouseId,
             line.variantId,
-            line.quantity.negated(),
+            line.quantity.mul(line.factor).negated(),
             'SALE',
             sale.id,
             'Venta confirmada',
@@ -183,16 +282,23 @@ export class SalesService {
             where: { id: line.id },
             data: {
               ...calculated,
-              price: variant.price,
+              price,
               sku: variant.sku,
-              name: variant.isDefault
-                ? variant.product.name
-                : `${variant.product.name} - ${variant.name}`,
-              cost: moved.unitCost,
+              name: lineName(variant, presentation),
+              // Costo por unidad vendida (una caja cuesta lo que sus unidades).
+              cost: moved.unitCost.mul(line.factor),
             },
           });
         }
         const sum = this.documents.totals(totals);
+        // Precios o impuestos pudieron cambiar desde el borrador: no se cobra un total
+        // distinto del que vio el cajero. El error revierte los movimientos anteriores.
+        if (body.expectedTotal && !sum.total.eq(body.expectedTotal))
+          throw new ConflictException({
+            code: 'SALE_TOTAL_CHANGED',
+            message:
+              'El total cambió desde que se preparó el cobro. Revisa el nuevo importe.',
+          });
         let tendered = new Prisma.Decimal(0);
         let cashTotal = new Prisma.Decimal(0);
         if (
@@ -227,7 +333,13 @@ export class SalesService {
             },
           });
         }
-        const change = tendered.minus(sum.total);
+        let change = tendered.minus(sum.total);
+        let credit = new Prisma.Decimal(0);
+        if (body.credit && change.lt(0)) {
+          credit = change.negated();
+          change = new Prisma.Decimal(0);
+          await this.checkCredit(tx, actor, sale.customerId, credit);
+        }
         if (change.lt(0) || change.gt(cashTotal))
           throw new BadRequestException(
             'Pago insuficiente o excedente no reembolsable en efectivo',
@@ -251,6 +363,7 @@ export class SalesService {
           data: {
             ...sum,
             change,
+            credit,
             status: 'CONFIRMED',
             confirmedAt: new Date(),
             folio: `${settings.receiptPrefix}-${String(counter.value).padStart(8, '0')}`,
@@ -280,6 +393,7 @@ export class SalesService {
         await this.domain.audit(tx, actor, 'sale.confirmed', id, {
           total: sum.total,
           folio: result.folio,
+          ...(credit.gt(0) ? { credit } : {}),
         });
         return this.documents.view(result, this.domain.costs(member));
       },
@@ -325,6 +439,6 @@ export class SalesService {
     const receipt = this.documents.view(sale, false);
     if (!html) return receipt;
     const store = sale.storeSnapshot as Record<string, Prisma.JsonValue>;
-    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Recibo ${escapeHtml(sale.folio)}</title><style>body{font:14px sans-serif;max-width:700px;margin:30px auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}@media print{body{margin:0}}</style></head><body><h1>${escapeHtml(store.name)}</h1><p>${escapeHtml(store.branch)} · ${escapeHtml(store.address)}</p><h2>Recibo ${escapeHtml(sale.folio)}</h2><p>${escapeHtml(sale.confirmedAt.toISOString())} · ${escapeHtml(sale.currency)} · ${escapeHtml(sale.status)}</p><table><tr><th>Artículo</th><th>Cantidad</th><th>Precio</th><th>Total</th></tr>${sale.lines.map((l) => `<tr><td>${escapeHtml(l.sku)} ${escapeHtml(l.name)}</td><td>${l.quantity.toString()}</td><td>${l.price.toFixed(sale.moneyPrecision)}</td><td>${l.total.toFixed(sale.moneyPrecision)}</td></tr>`).join('')}</table><p>Bruto: ${sale.gross.toFixed(sale.moneyPrecision)} · Descuento: ${sale.discount.toFixed(sale.moneyPrecision)} · Impuestos (${sale.taxRate.toString()}% ${sale.taxIncluded ? 'incluidos' : 'agregados'}): ${sale.tax.toFixed(sale.moneyPrecision)}</p><h2>Total: ${sale.total.toFixed(sale.moneyPrecision)} ${escapeHtml(sale.currency)}</h2>${sale.payments.map((p) => `<p>${escapeHtml(p.methodName)}: ${p.amount.toFixed(sale.moneyPrecision)}</p>`).join('')}<p>Cambio: ${sale.change.toFixed(sale.moneyPrecision)}</p><p>Recibo interno. No es un comprobante fiscal certificado.</p></body></html>`;
+    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Recibo ${escapeHtml(sale.folio)}</title><style>body{font:14px sans-serif;max-width:700px;margin:30px auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}@media print{body{margin:0}}</style></head><body><h1>${escapeHtml(store.name)}</h1><p>${escapeHtml(store.branch)} · ${escapeHtml(store.address)}</p><h2>Recibo ${escapeHtml(sale.folio)}</h2><p>${escapeHtml(sale.confirmedAt.toISOString())} · ${escapeHtml(sale.currency)} · ${escapeHtml(sale.status)}</p><table><tr><th>Artículo</th><th>Cantidad</th><th>Precio</th><th>Total</th></tr>${sale.lines.map((l) => `<tr><td>${escapeHtml(l.sku)} ${escapeHtml(l.name)}</td><td>${l.quantity.toString()}</td><td>${l.price.toFixed(sale.moneyPrecision)}</td><td>${l.total.toFixed(sale.moneyPrecision)}</td></tr>`).join('')}</table><p>Bruto: ${sale.gross.toFixed(sale.moneyPrecision)} · Descuento: ${sale.discount.toFixed(sale.moneyPrecision)} · Impuestos (${sale.taxRate.toString()}% ${sale.taxIncluded ? 'incluidos' : 'agregados'}): ${sale.tax.toFixed(sale.moneyPrecision)}</p><h2>Total: ${sale.total.toFixed(sale.moneyPrecision)} ${escapeHtml(sale.currency)}</h2>${sale.payments.map((p) => `<p>${escapeHtml(p.methodName)}: ${p.amount.toFixed(sale.moneyPrecision)}</p>`).join('')}<p>Cambio: ${sale.change.toFixed(sale.moneyPrecision)}</p>${sale.credit.gt(0) ? `<p>Al fiado: ${sale.credit.toFixed(sale.moneyPrecision)}</p>` : ''}<p>Recibo interno. No es un comprobante fiscal certificado.</p></body></html>`;
   }
 }

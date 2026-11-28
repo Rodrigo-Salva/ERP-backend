@@ -16,6 +16,7 @@ export const saleSchema = z
         z
           .object({
             variantId: uuid,
+            presentationId: uuid.optional(),
             quantity,
             discountRate: rate.default('0'),
           })
@@ -25,14 +26,20 @@ export const saleSchema = z
       .max(100),
   })
   .strict();
+export const quoteSchema = saleSchema
+  .omit({ cashSessionId: true })
+  .extend({ validDays: z.number().int().min(1).max(90).default(7) });
+export type QuoteInput = z.infer<typeof quoteSchema>;
 export const confirmSchema = z
   .object({
-    payments: z
-      .array(z.object({ methodId: uuid, amount }).strict())
-      .min(1)
-      .max(10),
+    payments: z.array(z.object({ methodId: uuid, amount }).strict()).max(10),
+    /** Lo que no cubran los pagos queda como deuda del cliente de la venta. */
+    credit: z.boolean().optional(),
+    /** Total mostrado al cobrar; si el calculado difiere, no se confirma. */
+    expectedTotal: amount.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.credit || v.payments.length > 0, 'Indica al menos un pago');
 export const returnSchema = z
   .object({
     methodId: uuid,

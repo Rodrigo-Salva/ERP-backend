@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -9,7 +10,7 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
 import {
   InputDocs,
   InputPipe,
@@ -21,7 +22,11 @@ import { AuthenticatedRequest } from '../../../common/auth/authenticated-request
 import { CustomersService } from '../services/customers.service';
 import {
   customerPatch,
+  customerPaymentSchema,
   customerSchema,
+  CustomerPaymentInput,
+  voidPaymentSchema,
+  VoidPaymentInput,
   CustomerInput,
   CustomerPatch,
 } from '../dto/customers.input';
@@ -47,6 +52,45 @@ export class CustomersController {
     @Body(new InputPipe(customerSchema)) body: CustomerInput,
   ) {
     return this.customers.save(actor(req, org), body);
+  }
+  @Get(':id/account')
+  account(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.customers.account(actor(req, org), id);
+  }
+  @Post(':id/payments')
+  @InputDocs(customerPaymentSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  pay(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(customerPaymentSchema)) body: CustomerPaymentInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.customers.pay(actor(req, org), id, body, key);
+  }
+  @Post(':id/payments/:paymentId/void')
+  @InputDocs(voidPaymentSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  voidPayment(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('paymentId', ParseUUIDPipe) paymentId: string,
+    @Body(new InputPipe(voidPaymentSchema)) body: VoidPaymentInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.customers.voidPayment(
+      actor(req, org),
+      id,
+      paymentId,
+      body,
+      key,
+    );
   }
   @Patch(':id')
   @InputDocs(customerPatch)

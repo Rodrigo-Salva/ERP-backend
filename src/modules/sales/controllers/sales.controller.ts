@@ -28,8 +28,11 @@ import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { SaleReturnsService } from '../services/sale-returns.service';
 import { SalesService } from '../services/sales.service';
+import { QuotesService } from '../services/quotes.service';
 import {
   saleSchema,
+  quoteSchema,
+  QuoteInput,
   confirmSchema,
   returnSchema,
   cancelSchema,
@@ -45,7 +48,25 @@ export class SalesController {
   constructor(
     private readonly sales: SalesService,
     private readonly saleReturns: SaleReturnsService,
+    private readonly quotes: QuotesService,
   ) {}
+  @Get('quotes')
+  quoteList(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(pageSchema)) q: PageInput,
+  ) {
+    return this.quotes.list(actor(req, org), q);
+  }
+  @Post('quotes')
+  @InputDocs(quoteSchema)
+  quote(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Body(new InputPipe(quoteSchema)) body: QuoteInput,
+  ) {
+    return this.quotes.create(actor(req, org), body);
+  }
   @Get('sales')
   salesList(
     @Req() req: AuthenticatedRequest,

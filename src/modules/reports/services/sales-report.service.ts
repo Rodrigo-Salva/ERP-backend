@@ -27,12 +27,12 @@ export class SalesReportService {
         : q.actorId
           ? { actorId: q.actorId }
           : {};
-    return { base: scope.where, own };
+    return { base: scope.where, own, member: scope.member };
   }
 
   /** Totales del período, productos más vendidos y cobros por método de pago. */
   async summary(actor: Actor, q: PageInput) {
-    const { base, own } = await this.scopeOf(actor, q);
+    const { base, own, member } = await this.scopeOf(actor, q);
     const where = { ...base, confirmedAt: { not: null, ...dates(q) }, ...own };
     const returnsWhere = { ...base, createdAt: dates(q), ...own };
     const [sales, returns, top, methods] = await Promise.all([
@@ -63,7 +63,15 @@ export class SalesReportService {
     const total = dec(sales._sum.total);
     const refund = dec(returns._sum.total);
     const tax = dec(sales._sum.tax).minus(dec(returns._sum.tax));
+    const netExcludingTax = total.minus(refund).minus(tax);
+    // Los costos solo los ven los roles de gestión.
+    let earnings = {};
+    if (this.domain.costs(member)) {
+      const cost = await this.netCost(where, returnsWhere);
+      earnings = { cost, profit: netExcludingTax.minus(cost) };
+    }
     return {
+      ...(earnings as { cost?: Prisma.Decimal; profit?: Prisma.Decimal }),
       byMethod: methods.map((m) => ({
         method: m.methodName,
         total: Number(m._sum.amount ?? 0),
@@ -75,7 +83,7 @@ export class SalesReportService {
       returnsTotal: refund,
       netTax: tax,
       netTotal: total.minus(refund),
-      netSalesExcludingTax: total.minus(refund).minus(tax),
+      netSalesExcludingTax: netExcludingTax,
       averageTicket: sales._count
         ? total.div(sales._count).toDecimalPlaces(4)
         : new Prisma.Decimal(0),
@@ -87,6 +95,39 @@ export class SalesReportService {
         total: p._sum.total,
       })),
     };
+  }
+
+  /**
+   * Costo de lo vendido en el período menos el de lo devuelto que volvió al inventario; un
+   * artículo devuelto dañado sigue siendo costo.
+   */
+  private async netCost(
+    sales: Prisma.SaleWhereInput,
+    returns: Prisma.SaleReturnWhereInput,
+  ): Promise<Prisma.Decimal> {
+    const [lines, refunds] = await Promise.all([
+      this.domain.db.saleLine.findMany({
+        where: { sale: sales },
+        select: { cost: true, quantity: true },
+      }),
+      this.domain.db.saleReturn.findMany({
+        where: returns,
+        select: { lines: true },
+      }),
+    ]);
+    let cost = new Prisma.Decimal(0);
+    for (const line of lines) cost = cost.plus(line.cost.mul(line.quantity));
+    for (const refund of refunds)
+      for (const line of refund.lines as unknown as Array<{
+        quantity: string;
+        unitCost: string;
+        restock: boolean;
+      }>)
+        if (line.restock)
+          cost = cost.minus(
+            new Prisma.Decimal(line.unitCost).mul(line.quantity),
+          );
+    return cost.toDecimalPlaces(4);
   }
 
   /** Total vendido por día (o por mes en rangos largos), para las gráficas. */

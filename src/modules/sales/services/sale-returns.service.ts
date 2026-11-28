@@ -71,7 +71,7 @@ export class SaleReturnsService {
       );
       const quantity = this.domain.quantity(
         input.quantity,
-        variant.product.unit.precision,
+        line.factor.eq(1) ? variant.product.unit.precision : 0,
       );
       if (line.returned.plus(quantity).gt(line.quantity))
         throw new ConflictException(
@@ -109,6 +109,7 @@ export class SaleReturnsService {
         tax,
         total,
         unitCost: line.cost.toString(),
+        factor: line.factor.toString(),
       });
       await tx.saleLine.update({
         where: { id: line.id },
@@ -116,6 +117,28 @@ export class SaleReturnsService {
       });
     }
     const sum = this.documents.totals(snapshots);
+    // Si la venta se fió y aún se debe, la devolución reduce primero esa deuda.
+    let creditApplied = new Prisma.Decimal(0);
+    if (sale.customerId && sale.credit.gt(0)) {
+      const used = await tx.saleReturn.aggregate({
+        where: { organizationId: actor.organizationId, saleId: sale.id },
+        _sum: { creditApplied: true },
+      });
+      const owed = await this.domain.customerBalance(
+        tx,
+        actor.organizationId,
+        sale.customerId,
+      );
+      creditApplied = Prisma.Decimal.max(
+        0,
+        Prisma.Decimal.min(
+          sum.total,
+          sale.credit.minus(used._sum.creditApplied ?? 0),
+          owed,
+        ),
+      );
+    }
+    const refunded = sum.total.minus(creditApplied);
     const result = await tx.saleReturn.create({
       data: {
         organizationId: actor.organizationId,
@@ -126,6 +149,7 @@ export class SaleReturnsService {
         cashSessionId: method.isCash ? body.cashSessionId : undefined,
         reason: body.reason,
         ...sum,
+        creditApplied,
         lines: json<Prisma.InputJsonValue>(snapshots),
       },
     });
@@ -137,18 +161,18 @@ export class SaleReturnsService {
           member,
           sale.warehouseId,
           line.variantId,
-          new Prisma.Decimal(line.quantity),
+          new Prisma.Decimal(line.quantity).mul(line.factor),
           'RETURN',
           result.id,
           body.reason,
-          new Prisma.Decimal(line.unitCost),
+          new Prisma.Decimal(line.unitCost).div(line.factor).toDecimalPlaces(7),
         );
-    if (method.isCash && sum.total.gt(0))
+    if (method.isCash && refunded.gt(0))
       await this.cash.movement(
         tx,
         actor,
         body.cashSessionId!,
-        sum.total.negated(),
+        refunded.negated(),
         'REFUND',
         result.id,
         body.reason,

@@ -58,6 +58,12 @@ export function salesSheets(summary: SalesSummary): Sheet[] {
           'money',
         ),
         line('Ticket promedio', summary.averageTicket, 'money'),
+        ...(summary.profit === undefined
+          ? []
+          : [
+              line('Costo de lo vendido', summary.cost, 'money'),
+              line('Ganancia', summary.profit, 'money'),
+            ]),
       ],
     },
     {
