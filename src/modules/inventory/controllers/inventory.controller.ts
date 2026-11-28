@@ -20,6 +20,10 @@ import { AuthenticatedRequest } from '../../../common/auth/authenticated-request
 import {
   AdjustmentInput,
   adjustmentSchema,
+  RestockQuery,
+  restockSchema,
+  CountInput,
+  countSchema,
   TransferInput,
   transferSchema,
 } from '../dto/inventory.input';
@@ -57,6 +61,25 @@ export class InventoryController {
     @Query('warehouseId', ParseUUIDPipe) warehouseId: string,
   ) {
     return this.service.lowStock(actor(req, org), warehouseId);
+  }
+  @Get('restock')
+  restock(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(restockSchema)) q: RestockQuery,
+  ) {
+    return this.service.restock(actor(req, org), q);
+  }
+  @Post('counts')
+  @InputDocs(countSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  count(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Body(new InputPipe(countSchema)) body: CountInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.service.count(actor(req, org), body, key);
   }
   @Post('adjustments')
   @InputDocs(adjustmentSchema)

@@ -20,6 +20,35 @@ export const transferSchema = z
       .max(100),
   })
   .strict();
+const counted = z.string().regex(/^(0|[1-9]\d{0,11})(\.\d{1,3})?$/);
+export const countSchema = z
+  .object({
+    warehouseId: uuid,
+    reason,
+    lines: z
+      .array(
+        z
+          .object({
+            variantId: uuid,
+            /** Existencias que se veían al contar. */
+            expected: z.string().regex(/^-?(0|[1-9]\d{0,11})(\.\d{1,3})?$/),
+            counted,
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(200),
+  })
+  .strict();
+export type CountInput = z.infer<typeof countSchema>;
+export const restockSchema = z
+  .object({
+    warehouseId: uuid,
+    /** Ventas de cuántos días se quieren cubrir. */
+    days: z.coerce.number().int().min(1).max(180).default(30),
+  })
+  .strict();
+export type RestockQuery = z.infer<typeof restockSchema>;
 export type AdjustmentInput = z.infer<typeof adjustmentSchema>;
 export type TransferInput = z.infer<typeof transferSchema>;
 export interface TransferLine {

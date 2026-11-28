@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { DomainModule } from '../../common/domain/domain.module';
 import { DatabaseModule } from '../../database/database.module';
+import { InventoryModule } from '../inventory/inventory.module';
+import { BulkPriceService } from './services/bulk-price.service';
+import { ImportService } from './services/import.service';
 import { OrganizationsModule } from '../organizations/organizations.module';
 import { CategoriesController } from './controllers/categories.controller';
 import { ProductsController } from './controllers/products.controller';
@@ -13,7 +16,7 @@ import { UnitsService } from './services/units.service';
 import { VariantsService } from './services/variants.service';
 
 @Module({
-  imports: [DatabaseModule, DomainModule, OrganizationsModule],
+  imports: [DatabaseModule, DomainModule, OrganizationsModule, InventoryModule],
   controllers: [
     CategoriesController,
     ProductsController,
@@ -26,6 +29,8 @@ import { VariantsService } from './services/variants.service';
     UnitsService,
     ProductsService,
     VariantsService,
+    ImportService,
+    BulkPriceService,
   ],
 })
 export class CatalogModule {}

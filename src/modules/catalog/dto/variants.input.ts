@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { amount } from '../../../common/domain/input';
+import { amount, quantity } from '../../../common/domain/input';
 
 export const variantSchema = z
   .object({
@@ -19,6 +19,9 @@ export const variantSchema = z
       .optional(),
     price: amount,
     cost: amount,
+    /** Precio por unidad a partir de `wholesaleMinQty`; ambos o ninguno. */
+    wholesalePrice: amount.nullable().optional(),
+    wholesaleMinQty: quantity.nullable().optional(),
   })
   .strict();
 export const variantPatch = variantSchema
@@ -28,3 +31,27 @@ export const variantPatch = variantSchema
 
 export type VariantInput = z.infer<typeof variantSchema>;
 export type VariantPatch = z.infer<typeof variantPatch>;
+export const presentationSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    /** Unidades de la variante que contiene (p. ej. 12). */
+    factor: z.string().regex(/^(0|[1-9]\d{0,8})(\.\d{1,3})?$/),
+    price: amount,
+    barcode: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .regex(/^\S+$/)
+      .nullable()
+      .optional(),
+  })
+  .strict();
+/** El factor no cambia: las ventas hechas lo usan para devolver el stock. */
+export const presentationPatch = presentationSchema
+  .omit({ factor: true })
+  .partial()
+  .extend({ archived: z.boolean().optional() })
+  .refine((v) => Object.keys(v).length > 0);
+export type PresentationInput = z.infer<typeof presentationSchema>;
+export type PresentationPatch = z.infer<typeof presentationPatch>;

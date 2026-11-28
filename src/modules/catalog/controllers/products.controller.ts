@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -13,12 +14,22 @@ import {
 import {
   ApiBearerAuth,
   ApiCreatedResponse,
+  ApiHeader,
   ApiOkResponse,
   ApiTags,
 } from '@nestjs/swagger';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { InputDocs, InputPipe } from '../../../common/domain/input';
 import { context } from './catalog-context';
+import { requestActor } from '../../../common/domain/domain.service';
+import {
+  bulkPriceSchema,
+  importSchema,
+  BulkPriceInput,
+  ImportInput,
+} from '../dto/import.input';
+import { BulkPriceService } from '../services/bulk-price.service';
+import { ImportService } from '../services/import.service';
 import { ProductsService } from '../services/products.service';
 import {
   createProductSchema,
@@ -34,7 +45,35 @@ import { ProductResponseDto, ProductsPageDto } from '../dto/catalog.response';
 @ApiBearerAuth()
 @Controller('organizations/:organizationId/products')
 export class ProductsController {
-  constructor(private readonly catalog: ProductsService) {}
+  constructor(
+    private readonly catalog: ProductsService,
+    private readonly imports: ImportService,
+    private readonly prices: BulkPriceService,
+  ) {}
+
+  @Post('bulk-price')
+  @InputDocs(bulkPriceSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: false })
+  bulkPrice(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Body(new InputPipe(bulkPriceSchema)) body: BulkPriceInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.prices.change(requestActor(req, organizationId), body, key);
+  }
+
+  @Post('import')
+  @InputDocs(importSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  importProducts(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+    @Body(new InputPipe(importSchema)) body: ImportInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.imports.import(requestActor(req, organizationId), body, key);
+  }
 
   @Get()
   @ApiOkResponse({ type: ProductsPageDto })

@@ -104,20 +104,36 @@ export class PurchasesService {
         )
           throw new NotFoundException('Proveedor no encontrado');
         if (
-          new Set(body.lines.map((l) => l.variantId)).size !== body.lines.length
+          new Set(
+            body.lines.map((l) => `${l.variantId}:${l.presentationId ?? ''}`),
+          ).size !== body.lines.length
         )
           throw new BadRequestException('Artículo duplicado');
-        for (const line of body.lines)
+        const lines = [];
+        for (const { presentationId, ...line } of body.lines) {
+          const variant = await this.domain.variant(
+            tx,
+            actor.organizationId,
+            line.variantId,
+          );
+          const presentation = presentationId
+            ? await tx.productPresentation.findFirst({
+                where: {
+                  id: presentationId,
+                  organizationId: actor.organizationId,
+                  variantId: variant.id,
+                  archivedAt: null,
+                },
+              })
+            : null;
+          if (presentationId && !presentation)
+            throw new NotFoundException('Presentación no encontrada');
           this.domain.quantity(
             line.quantity,
-            (
-              await this.domain.variant(
-                tx,
-                actor.organizationId,
-                line.variantId,
-              )
-            ).product.unit.precision,
+            presentation ? 0 : variant.product.unit.precision,
           );
+          lines.push({ ...line, factor: presentation?.factor ?? 1 });
+        }
         const created = await tx.purchaseOrder.create({
           data: {
             organizationId: actor.organizationId,
@@ -129,7 +145,7 @@ export class PurchasesService {
           },
         });
         await tx.purchaseOrderLine.createMany({
-          data: body.lines.map((line) => ({
+          data: lines.map((line) => ({
             ...line,
             organizationId: actor.organizationId,
             purchaseOrderId: created.id,
@@ -148,7 +164,7 @@ export class PurchasesService {
     T extends {
       supplierId: string;
       warehouseId: string;
-      lines: Array<{ variantId: string }>;
+      lines: Array<{ variantId: string; factor: Prisma.Decimal }>;
     },
   >(actor: Actor, orders: T[]) {
     const labels = await this.domain.variantLabels(
@@ -156,6 +172,24 @@ export class PurchasesService {
       actor.organizationId,
       orders.flatMap((o) => o.lines.map((l) => l.variantId)),
     );
+    // El factor identifica la presentación (es único por variante y no cambia).
+    const presentations = new Map(
+      (
+        await this.domain.db.productPresentation.findMany({
+          where: {
+            organizationId: actor.organizationId,
+            variantId: {
+              in: orders.flatMap((o) => o.lines.map((l) => l.variantId)),
+            },
+          },
+        })
+      ).map((p) => [`${p.variantId}:${p.factor.toString()}`, p.name]),
+    );
+    const lineName = (variantId: string, factor: Prisma.Decimal) => {
+      const name = labels.get(variantId)?.name ?? null;
+      const pack = presentations.get(`${variantId}:${factor.toString()}`);
+      return name && pack ? `${name} (${pack})` : name;
+    };
     const warehouses = await this.domain.warehouseNames(
       this.domain.db,
       actor.organizationId,
@@ -179,7 +213,7 @@ export class PurchasesService {
       lines: order.lines.map((line) => ({
         ...line,
         sku: labels.get(line.variantId)?.sku ?? null,
-        name: labels.get(line.variantId)?.name ?? null,
+        name: lineName(line.variantId, line.factor),
       })),
     }));
   }
@@ -293,7 +327,7 @@ export class PurchasesService {
           );
           const quantity = this.domain.quantity(
             input.quantity,
-            variant.product.unit.precision,
+            line.factor.eq(1) ? variant.product.unit.precision : 0,
           );
           if (line.received.plus(quantity).gt(line.quantity))
             throw new ConflictException('La recepción excede lo pendiente');
@@ -303,11 +337,11 @@ export class PurchasesService {
             member,
             order.warehouseId,
             line.variantId,
-            quantity,
+            quantity.mul(line.factor),
             'PURCHASE',
             receipt.id,
             'Recepción de compra',
-            new Prisma.Decimal(input.unitCost),
+            new Prisma.Decimal(input.unitCost).div(line.factor),
           );
           await tx.purchaseOrderLine.update({
             where: { id: line.id },

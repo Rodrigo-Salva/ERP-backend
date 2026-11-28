@@ -18,7 +18,17 @@ export const purchaseSchema = z
     supplierId: uuid,
     notes: z.string().max(2000).optional(),
     lines: z
-      .array(z.object({ variantId: uuid, quantity, unitCost: amount }).strict())
+      .array(
+        z
+          .object({
+            variantId: uuid,
+            /** Si se compra por caja: cantidad y costo son por presentación. */
+            presentationId: uuid.optional(),
+            quantity,
+            unitCost: amount,
+          })
+          .strict(),
+      )
       .min(1)
       .max(100),
   })

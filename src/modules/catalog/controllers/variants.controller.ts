@@ -22,6 +22,10 @@ import { VariantsService } from '../services/variants.service';
 import {
   variantPatch,
   variantSchema,
+  presentationPatch,
+  presentationSchema,
+  PresentationInput,
+  PresentationPatch,
   VariantInput,
   VariantPatch,
 } from '../dto/variants.input';
@@ -57,6 +61,35 @@ export class VariantsController {
     @Body(new InputPipe(variantSchema)) body: VariantInput,
   ) {
     return this.service.variant(actor(req, org), id, body);
+  }
+  @Post('products/:id/variants/:variantId/presentations')
+  @InputDocs(presentationSchema)
+  presentation(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('variantId', ParseUUIDPipe) variantId: string,
+    @Body(new InputPipe(presentationSchema)) body: PresentationInput,
+  ) {
+    return this.service.presentation(actor(req, org), id, variantId, body);
+  }
+  @Patch('products/:id/variants/:variantId/presentations/:presentationId')
+  @InputDocs(presentationPatch)
+  presentationUpdate(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('variantId', ParseUUIDPipe) variantId: string,
+    @Param('presentationId', ParseUUIDPipe) presentationId: string,
+    @Body(new InputPipe(presentationPatch)) body: PresentationPatch,
+  ) {
+    return this.service.presentation(
+      actor(req, org),
+      id,
+      variantId,
+      body,
+      presentationId,
+    );
   }
   @Patch('products/:id/variants/:variantId')
   @InputDocs(variantPatch)

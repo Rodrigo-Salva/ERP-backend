@@ -172,6 +172,140 @@ export class InventoryService {
       WHERE v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
       AND COALESCE(b.quantity,0)<=p."lowStockThreshold" ORDER BY v.sku LIMIT 100`;
   }
+  /**
+   * Qué conviene comprar para cubrir otro período igual: lo vendido (neto de devoluciones)
+   * más el umbral, menos lo que hay y lo ya pedido al proveedor.
+   */
+  async restock(
+    actor: Actor,
+    { warehouseId, days }: { warehouseId: string; days: number },
+  ) {
+    await this.domain.authorize(this.domain.db, actor, 'manage');
+    await this.domain.warehouse(this.domain.db, actor, warehouseId);
+    const since = new Date(Date.now() - days * 86_400_000);
+    return this.domain.db.$queryRaw<
+      Array<{
+        variantId: string;
+        sku: string;
+        name: string;
+        quantity: string;
+        sold: string;
+        pending: string;
+        suggested: string;
+      }>
+    >`
+      WITH sold AS (
+        SELECT "variantId", GREATEST(-SUM(delta), 0) AS total FROM "InventoryMovement"
+        WHERE "organizationId"=${actor.organizationId}::uuid AND "warehouseId"=${warehouseId}::uuid
+          AND kind IN ('SALE','RETURN') AND "createdAt">=${since}
+        GROUP BY "variantId"
+      ), pending AS (
+        SELECT l."variantId", SUM((l.quantity - l.received) * l.factor) AS total
+        FROM "PurchaseOrderLine" l JOIN "PurchaseOrder" o ON o.id=l."purchaseOrderId"
+        WHERE o."organizationId"=${actor.organizationId}::uuid AND o."warehouseId"=${warehouseId}::uuid
+          AND o.status IN ('SENT','PARTIAL')
+        GROUP BY l."variantId"
+      ), rows AS (
+        SELECT v.id AS "variantId", v.sku,
+          CASE WHEN v."isDefault" THEN p.name ELSE p.name || ' - ' || v.name END AS name,
+          COALESCE(b.quantity,0) AS quantity, COALESCE(s.total,0) AS sold, COALESCE(n.total,0) AS pending,
+          COALESCE(s.total,0) + p."lowStockThreshold" - COALESCE(b.quantity,0) - COALESCE(n.total,0) AS suggested
+        FROM "ProductVariant" v
+        JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId"
+        LEFT JOIN "InventoryBalance" b ON b."variantId"=v.id AND b."warehouseId"=${warehouseId}::uuid
+        LEFT JOIN sold s ON s."variantId"=v.id
+        LEFT JOIN pending n ON n."variantId"=v.id
+        WHERE v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
+      )
+      SELECT "variantId", sku, name, trim_scale(quantity)::text AS quantity, trim_scale(sold)::text AS sold,
+        trim_scale(pending)::text AS pending, trim_scale(suggested)::text AS suggested
+      FROM rows WHERE suggested > 0 ORDER BY rows.suggested DESC, sku LIMIT 200`;
+  }
+  /**
+   * Conteo físico: ajusta de una vez las diferencias. Si el stock cambió desde que se
+   * contó (por ejemplo, hubo una venta), no aplica nada y pide volver a contar.
+   */
+  async count(
+    actor: Actor,
+    body: {
+      warehouseId: string;
+      reason: string;
+      lines: Array<{ variantId: string; expected: string; counted: string }>;
+    },
+    key?: string,
+  ) {
+    const warehouse = await this.domain.warehouse(
+      this.domain.db,
+      actor,
+      body.warehouseId,
+    );
+    return this.domain.run(
+      actor,
+      'manage',
+      'inventory.count',
+      body,
+      async (tx, member) => {
+        if (
+          new Set(body.lines.map((l) => l.variantId)).size !== body.lines.length
+        )
+          throw new BadRequestException('Artículo duplicado');
+        const countId = randomUUID();
+        let adjusted = 0;
+        for (const line of body.lines) {
+          const variant = await this.domain.variant(
+            tx,
+            actor.organizationId,
+            line.variantId,
+          );
+          const balance = await tx.inventoryBalance.findFirst({
+            where: {
+              organizationId: actor.organizationId,
+              warehouseId: warehouse.id,
+              variantId: variant.id,
+            },
+          });
+          const current = balance?.quantity ?? new Prisma.Decimal(0);
+          if (!current.eq(line.expected))
+            throw new ConflictException(
+              `El stock de ${variant.sku} cambió mientras contabas; vuelve a contarlo`,
+            );
+          const delta = new Prisma.Decimal(line.counted).minus(current);
+          if (delta.eq(0)) continue;
+          await this.move(
+            tx,
+            actor,
+            member,
+            warehouse.id,
+            variant.id,
+            delta,
+            'ADJUSTMENT',
+            countId,
+            `Conteo: ${body.reason}`.slice(0, 300),
+            balance && current.gt(0)
+              ? balance.value.div(current)
+              : variant.cost,
+          );
+          adjusted++;
+        }
+        const result = { counted: body.lines.length, adjusted };
+        await this.domain.audit(
+          tx,
+          actor,
+          'inventory.counted',
+          countId,
+          result,
+        );
+        return result;
+      },
+      {
+        branchId: warehouse.branchId,
+        permission: 'inventory.adjust',
+        idempotent: true,
+        key,
+        timeout: 60000,
+      },
+    );
+  }
   async adjust(actor: Actor, body: AdjustmentInput, key?: string) {
     const warehouse = await this.domain.warehouse(
       this.domain.db,
