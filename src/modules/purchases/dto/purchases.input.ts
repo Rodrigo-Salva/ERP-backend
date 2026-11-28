@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { amount, label, quantity, uuid } from '../../../common/domain/input';
+import {
+  amount,
+  label,
+  quantity,
+  reason,
+  uuid,
+} from '../../../common/domain/input';
 export const supplierSchema = z
   .object({
     name: label,
@@ -35,12 +41,29 @@ export const purchaseSchema = z
   .strict();
 export const receiptSchema = z
   .object({
+    /** La mercadería queda debiéndose al proveedor. */
+    credit: z.boolean().optional(),
     lines: z
       .array(z.object({ lineId: uuid, quantity, unitCost: amount }).strict())
       .min(1)
       .max(100),
   })
   .strict();
+export const supplierPaymentSchema = z
+  .object({
+    amount,
+    /** Si el dinero sale de una caja abierta. */
+    cashSessionId: uuid.optional(),
+    note: z.string().trim().max(300).optional(),
+  })
+  .strict();
+export const voidSupplierPaymentSchema = z
+  .object({ cashSessionId: uuid.optional(), reason })
+  .strict();
+export type SupplierPaymentInput = z.infer<typeof supplierPaymentSchema>;
+export type VoidSupplierPaymentInput = z.infer<
+  typeof voidSupplierPaymentSchema
+>;
 export type SupplierInput = z.infer<typeof supplierSchema>;
 export type SupplierPatch = z.infer<typeof supplierPatch>;
 export type PurchaseInput = z.infer<typeof purchaseSchema>;
