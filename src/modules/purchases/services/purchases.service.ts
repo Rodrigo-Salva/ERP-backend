@@ -14,28 +14,39 @@ import {
   SupplierInput,
   SupplierPatch,
 } from '../dto/purchases.input';
+import { SupplierAccountService } from './supplier-account.service';
 @Injectable()
 export class PurchasesService {
   constructor(
     private readonly domain: DomainService,
     private readonly inventory: InventoryService,
+    private readonly accounts: SupplierAccountService,
   ) {}
   async suppliers(actor: Actor, query: PageInput) {
     await this.domain.authorize(this.domain.db, actor, 'manage');
+    const suppliers = await this.domain.db.supplier.findMany({
+      where: {
+        organizationId: actor.organizationId,
+        ...(query.status === 'archived'
+          ? { archivedAt: { not: null } }
+          : { archivedAt: null }),
+        ...(query.q
+          ? { name: { contains: query.q, mode: 'insensitive' } }
+          : {}),
+      },
+      ...paging(query),
+      orderBy: { name: 'asc' },
+    });
+    const balances = await this.accounts.balances(
+      this.domain.db,
+      actor.organizationId,
+      suppliers.map((s) => s.id),
+    );
     return {
-      items: await this.domain.db.supplier.findMany({
-        where: {
-          organizationId: actor.organizationId,
-          ...(query.status === 'archived'
-            ? { archivedAt: { not: null } }
-            : { archivedAt: null }),
-          ...(query.q
-            ? { name: { contains: query.q, mode: 'insensitive' } }
-            : {}),
-        },
-        ...paging(query),
-        orderBy: { name: 'asc' },
-      }),
+      items: suppliers.map((s) => ({
+        ...s,
+        balance: balances.get(s.id) ?? new Prisma.Decimal(0),
+      })),
       page: query.page,
       limit: query.limit,
     };
@@ -55,6 +66,12 @@ export class PurchasesService {
           }))
         )
           throw new NotFoundException('Proveedor no encontrado');
+        if (
+          id &&
+          archived &&
+          (await this.accounts.balance(tx, actor.organizationId, id)).gt(0)
+        )
+          throw new ConflictException('Aún le debes a este proveedor');
         const result = id
           ? await tx.supplier.update({
               where: { id },
@@ -308,8 +325,22 @@ export class PurchasesService {
           );
         if (new Set(body.lines.map((l) => l.lineId)).size !== body.lines.length)
           throw new BadRequestException('Línea duplicada');
+        let credit = new Prisma.Decimal(0);
+        if (body.credit) {
+          const { moneyPrecision } = await tx.organization.findUniqueOrThrow({
+            where: { id: actor.organizationId },
+          });
+          credit = body.lines
+            .reduce(
+              (total, l) =>
+                total.plus(new Prisma.Decimal(l.unitCost).mul(l.quantity)),
+              new Prisma.Decimal(0),
+            )
+            .toDecimalPlaces(moneyPrecision);
+        }
         const receipt = await tx.goodsReceipt.create({
           data: {
+            credit,
             organizationId: actor.organizationId,
             branchId: order.branchId,
             purchaseOrderId: id,

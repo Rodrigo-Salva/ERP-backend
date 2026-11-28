@@ -29,12 +29,57 @@ import {
   supplierPatch,
   purchaseSchema,
   receiptSchema,
+  supplierPaymentSchema,
+  SupplierPaymentInput,
+  voidSupplierPaymentSchema,
+  VoidSupplierPaymentInput,
 } from '../dto/purchases.input';
+import { SupplierAccountService } from '../services/supplier-account.service';
 @ApiTags('purchases')
 @ApiBearerAuth()
 @Controller('organizations/:organizationId')
 export class PurchasesController {
-  constructor(private readonly service: PurchasesService) {}
+  constructor(
+    private readonly service: PurchasesService,
+    private readonly accounts: SupplierAccountService,
+  ) {}
+
+  @Get('suppliers/:id/account')
+  account(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.accounts.account(actor(req, org), id);
+  }
+
+  @Post('suppliers/:id/payments')
+  @InputDocs(supplierPaymentSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  pay(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(supplierPaymentSchema)) body: SupplierPaymentInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.accounts.pay(actor(req, org), id, body, key);
+  }
+
+  @Post('suppliers/:id/payments/:paymentId/void')
+  @InputDocs(voidSupplierPaymentSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  voidPayment(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('paymentId', ParseUUIDPipe) paymentId: string,
+    @Body(new InputPipe(voidSupplierPaymentSchema))
+    body: VoidSupplierPaymentInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.accounts.voidPayment(actor(req, org), id, paymentId, body, key);
+  }
   @Get('suppliers')
   suppliers(
     @Req() req: AuthenticatedRequest,
