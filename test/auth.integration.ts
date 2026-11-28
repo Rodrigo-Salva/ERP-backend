@@ -408,6 +408,38 @@ describe('Acceso y aislamiento con PostgreSQL real', () => {
     }
   });
 
+  it('cambia la contraseña propia, conserva esta sesión y cierra las demás', async () => {
+    const login = (secret: string) =>
+      auth.login({ email, password: secret }, randomUUID());
+    const current = (await login(password)).accessToken;
+    const other = (await login(password)).accessToken;
+    const change = (currentPassword: string, newPassword: string) =>
+      request(server)
+        .post('/api/v1/me/password')
+        .auth(current, { type: 'bearer' })
+        .send({ currentPassword, newPassword });
+    const me = (token: string) =>
+      request(server).get('/api/v1/me').auth(token, { type: 'bearer' });
+    const next = 'integration-password-changed-2026';
+
+    await change('wrong-password-1234', next).expect(400);
+    await change(password, password).expect(400);
+    await me(other).expect(200);
+
+    await change(password, next).expect(204);
+    await me(current).expect(200);
+    await me(other).expect(401);
+    await expect(login(password)).rejects.toThrow('Credenciales incorrectas');
+    await login(next);
+    const events = await prisma.auditEvent.findMany({
+      where: { actorId: ownerId, action: 'user.password_changed' },
+    });
+    expect(events.length).toBeGreaterThan(0);
+    expect(JSON.stringify(events)).not.toContain(next);
+    // Las pruebas siguientes usan la contraseña original.
+    await change(next, password).expect(204);
+  });
+
   it('da cupos de login independientes según la IP reenviada por el BFF', async () => {
     const attempt = (ip: string) =>
       request(server)

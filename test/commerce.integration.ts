@@ -336,6 +336,64 @@ describe('Variantes, códigos de barras, clientes y consulta de ventas', () => {
     expect(receipt.text).not.toContain('renombrado');
   });
 
+  it('incluye las existencias del almacén en la búsqueda y no cruza organizaciones', async () => {
+    const found = (
+      await get(`variants?q=POLO-M&warehouseId=${warehouse}`, cashier).expect(
+        200,
+      )
+    ).body as Body;
+    const balance = await prisma.inventoryBalance.findFirstOrThrow({
+      where: { organizationId: orgA, variantId: variantM },
+    });
+    expect((found.items as Body[])[0]).toMatchObject({
+      stock: balance.quantity.toString(),
+    });
+    const plain = (await get('variants?q=POLO-M').expect(200)).body as Body;
+    expect((plain.items as Body[])[0]).not.toHaveProperty('stock');
+    await get(`variants?warehouseId=${warehouse}`, otherOwner, orgB).expect(
+      404,
+    );
+  });
+
+  it('no confirma si el total cambió desde que se mostró y no deja efectos', async () => {
+    const draft = await created(
+      'sales',
+      {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines: [{ variantId: variantM, quantity: '1' }],
+      },
+      cashier,
+    );
+    const stock = async () =>
+      (
+        await prisma.inventoryBalance.findFirstOrThrow({
+          where: { organizationId: orgA, variantId: variantM },
+        })
+      ).quantity.toString();
+    const before = await stock();
+    const confirm = (expectedTotal: unknown) =>
+      post(
+        `sales/${draft.id}/confirm`,
+        {
+          payments: [{ methodId: cashMethod, amount: '1000.00' }],
+          expectedTotal,
+        },
+        cashier,
+        key(),
+      );
+    await patch(`products/${product}/variants/${variantM}`, {
+      price: '101.00',
+    }).expect(200);
+    const rejected = await confirm(draft.total).expect(409);
+    expect(rejected.body).toMatchObject({ code: 'SALE_TOTAL_CHANGED' });
+    expect(await stock()).toBe(before);
+    const saved = (await get(`sales/${draft.id}`).expect(200)).body as Body;
+    expect(saved).toMatchObject({ status: 'DRAFT', payments: [] });
+    // 101.00 + 18 % de impuesto agregado
+    await confirm('119.18').expect(201);
+  });
+
   it('registra clientes con consentimiento y los asocia a ventas', async () => {
     await post('customers', {
       name: 'Ana Pérez',
