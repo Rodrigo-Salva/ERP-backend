@@ -5,6 +5,7 @@ import { PrismaService } from '../src/database/prisma.service';
 const organizationTables = [
   'Quote',
   'CustomerPayment',
+  'SupplierPayment',
   'ProductPresentation',
   'SaleReturn',
   'Payment',

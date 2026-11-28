@@ -602,4 +602,72 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     expect(await records()).toBe(before);
     await get('customers').expect(200); // la sesión vigente sigue
   });
+
+  it('lleva la deuda con el proveedor: compra al crédito, pago y anulación', async () => {
+    const { session, cash } = await till();
+    expect(cash).toBeDefined();
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const supplier = (
+      await post('suppliers', { name: 'Distribuidora' }).expect(201)
+    ).body as Body;
+    const order = (
+      await post('purchase-orders', {
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        lines: [{ variantId: variant.id, quantity: '10', unitCost: '6.00' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`purchase-orders/${order.id}/send`, {}).expect(201);
+    await post(`purchase-orders/${order.id}/receipts`, {
+      credit: true,
+      lines: [
+        {
+          lineId: (order.lines as Body[])[0]!.id,
+          quantity: '10',
+          unitCost: '6.00',
+        },
+      ],
+    }).expect(201);
+    const account = `suppliers/${supplier.id}/account`;
+    const payments = `suppliers/${supplier.id}/payments`;
+    expect((await get(account).expect(200)).body).toMatchObject({
+      balance: '60',
+    });
+    await post(payments, { amount: '60.01' }).expect(409);
+    const drawer = async () =>
+      ((await get(`cash-sessions/${session}`).expect(200)).body as Body)
+        .currentExpected as string;
+    const before = Number(await drawer());
+    // Con dinero de la caja y con dinero de fuera.
+    const key = `key-${randomUUID()}`;
+    const body = { amount: '20.00', cashSessionId: session };
+    const paid = (await post(payments, body, key).expect(201)).body as Body;
+    await post(payments, body, key).expect(201); // reintento
+    await post(payments, { amount: '10.00', note: 'Transferencia' }).expect(
+      201,
+    );
+    expect(Number(await drawer())).toBe(before - 20);
+    await patch(`suppliers/${supplier.id}`, { archived: true }).expect(409);
+    const undo = `${payments}/${paid.id}/void`;
+    await post(undo, { reason: 'Importe equivocado' }).expect(400); // falta la caja
+    await post(undo, {
+      cashSessionId: session,
+      reason: 'Importe equivocado',
+    }).expect(201);
+    await post(undo, {
+      cashSessionId: session,
+      reason: 'Otra vez',
+    }).expect(409);
+    expect(Number(await drawer())).toBe(before);
+    expect((await get(account).expect(200)).body).toMatchObject({
+      balance: '50',
+    });
+    expect(
+      (await get('suppliers?q=Distribuidora').expect(200)).body,
+    ).toMatchObject({
+      items: [{ balance: '50' }],
+    });
+  });
 });
