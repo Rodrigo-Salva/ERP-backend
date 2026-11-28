@@ -108,6 +108,7 @@ Todos los endpoints usan el prefijo `/api/v1`. El registro público crea una nue
 | `POST /auth/refresh` | Rota el token, invalida el anterior y conserva el vencimiento. |
 | `POST /auth/logout` | Revoca la sesión actual; responde 204. |
 | `GET /me` | Perfil y membresías activas del usuario, con su rol y sus permisos explícitos (para que el cliente oculte lo que no puede hacer; el servidor igualmente autoriza cada llamada). |
+| `POST /me/password` | Cambia la contraseña propia con `currentPassword` y `newPassword`; revoca las demás sesiones y los enlaces de recuperación; responde 204. Límite: 5/min. |
 | `GET /organizations/:organizationId/branches` | Solo las sucursales autorizadas. |
 | `GET /organizations/:organizationId/members` | Miembros activos con rol, permisos y sucursales asignadas; solo propietario/administrador. |
 | `POST /organizations` | Crea otra tienda del usuario autenticado. |
@@ -253,7 +254,15 @@ Rutas bajo `/api/v1/organizations/:organizationId`.
 | `POST …/:id/movements` | Entrada/salida manual con motivo; requiere `cash.adjust`. |
 | `POST …/:id/close` | Cierra con `counted`; guarda esperado, contado y diferencia, inmutables. |
 | `POST /sales` | Crea un borrador; el servidor fija precio, impuesto y totales. |
-| `POST /sales/:id/confirm` | Confirma con uno o más `payments`, descuenta stock, asigna folio y registra el efectivo en una sola transacción. |
+| `POST /sales/:id/confirm` | Confirma con uno o más `payments`, descuenta stock, asigna folio y registra el efectivo en una sola transacción. Con `expectedTotal` opcional, responde 409 `SALE_TOTAL_CHANGED` sin efectos si el total calculado difiere. |
+
+Otras rutas: `GET /variants?warehouseId=` añade las existencias; `POST /products/import` (con `Idempotency-Key`) crea hasta 300 productos con stock inicial, todo o nada; `GET /inventory/restock?warehouseId=&days=` sugiere qué comprar; `reports/sales` incluye `cost` y `profit` para quien ve costos.
+
+Presentaciones: `POST|PATCH /products/:id/variants/:variantId/presentations`; las líneas de venta aceptan `presentationId`. Fiado: `credit: true` al confirmar, `GET /customers/:id/account` y `POST /customers/:id/payments` (con `Idempotency-Key`). Las órdenes de compra aceptan `presentationId` por línea. Un abono se anula con `POST /customers/:id/payments/:paymentId/void` (`cashSessionId`, `reason`; permiso `cash.adjust`). Requieren las migraciones `presentations_credit`, `purchase_presentations` y `void_customer_payments`.
+
+También: `wholesalePrice` y `wholesaleMinQty` en variantes, `POST /products/bulk-price`, `GET|POST /quotes` y `POST /inventory/counts` (migración `wholesale_quotes`). Las sesiones vencidas hace más de 7 días y las claves de idempotencia de más de 30 se borran al arrancar y cada día.
+
+
 | `GET /sales`, `GET /sales/:id` | Filtros `q` (folio), `from`, `to`, `customerId`, `actorId`, `branchId`, `status`. |
 | `GET /sales/:id/receipt?format=html` | Recibo imprimible con desglose (JSON por omisión); no es comprobante fiscal. |
 | `POST /sales/:id/returns` | Devolución parcial o total; cada línea indica `restock` (reintegra o no, p. ej. artículo dañado). Requiere `sales.return`. |
@@ -292,6 +301,8 @@ npm run build
 `npm test` ejecuta las pruebas unitarias y HTTP (PostgreSQL simulado): configuración, contrato HTTP, cálculos de importes/impuestos/devoluciones, CSV y rango del día. `npm run test:integration` usa PostgreSQL real y cubre: acceso y aislamiento entre organizaciones; catálogo; recuperación e invitaciones; variantes, clientes y consulta de ventas; y la operación completa (compra parcial y total, costo promedio, venta con impuestos y pagos mixtos, idempotencia, ventas concurrentes sobre la última unidad, devoluciones, gastos, cierre de caja con diferencia, transferencias, inmutabilidad, costos ocultos, reportes conciliados y auditoría).
 
 Última verificación desde una base vacía: 5 migraciones aplicadas sin deriva respecto de `schema.prisma`, 29 pruebas unitarias/HTTP y 73 de integración aprobadas, además de lint, formato, tipos y build sin errores. Se ejecutó sobre PostgreSQL 17 local, con el rol `erp` (sin permisos de administrador).
+
+Verificación del 27 de noviembre de 2026 (sobre la base de pruebas existente, migración `presentations_credit` aplicada sin deriva): 33 pruebas unitarias/HTTP y 88 de integración, lint, formato, tipos y build sin errores.
 
 Para preparar la base de pruebas y ejecutar integración usando `TEST_DATABASE_URL` de `.env`:
 
@@ -369,13 +380,12 @@ No forman parte de la primera versión (FR-01 a FR-43) ni bloquean su uso. Se do
 
 - Borradores de venta que reserven stock (hoy el stock se descuenta solo al confirmar).
 - Devolución a proveedores y cuentas por pagar.
-- Crédito o venta fiada a clientes.
-- Conteo físico de inventario como operación propia (hoy se corrige con ajustes manuales).
+- Asignar cada abono a ventas concretas.
 - Lotes, números de serie y caducidad (la spec los excluye de la primera versión).
 
 ## Pendiente antes de producción
 
-- Git e integración continua cuando los repositorios estén alojados.
+- Comprobar en GitHub el flujo de CI (`.github/workflows/ci.yml`).
 - Proveedor de despliegue, de correo SMTP y de almacenamiento; contenedor de producción; respaldos automáticos y prueba de restauración en el proveedor elegido.
 - País, normativa fiscal, moneda y reglas de impuestos: el recibo es interno y no sustituye un comprobante fiscal. Valida impuestos y redondeo con asesoría local.
 - Límite de peticiones compartido entre réplicas y proxies de confianza (el actual vive en la memoria de una instancia).

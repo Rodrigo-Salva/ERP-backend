@@ -11,7 +11,7 @@
 - [ ] Mejoras opcionales (recepción parcial de transferencias, impuesto por producto, descuento sobre el total): ver README, «Mejoras opcionales para más adelante».
 - [x] Frontend (proyecto aparte, ver `../frontend`): consume la API mediante un BFF; recorrido E2E aprobado contra este backend.
 - [ ] Proxies de confianza (`trust proxy`) para que los límites de peticiones usen la IP real del cliente cuando hay un BFF delante.
-- [ ] Integración continua, cuando el repositorio esté alojado.
+- [ ] Integración continua: flujo escrito, pendiente de comprobar en GitHub.
 - [x] Base local `erp_dev`: rol `erp` y bases creados, migraciones aplicadas, pruebas de integración y datos de demostración verificados en PostgreSQL local.
 - [ ] Despliegue, proveedor de correo SMTP, respaldos automáticos en producción y rendimiento medido.
 
