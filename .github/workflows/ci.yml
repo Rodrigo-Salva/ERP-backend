@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: erp
+          # Base desechable del propio trabajo; no es una credencial real.
+          POSTGRES_PASSWORD: ci_only
+          POSTGRES_DB: erp_dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_dev"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://erp:ci_only@localhost:5432/erp_dev
+      TEST_DATABASE_URL: postgresql://erp:ci_only@localhost:5432/erp_test
+      PGPASSWORD: ci_only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: psql -h localhost -U erp -d erp_dev -c 'CREATE DATABASE erp_test'
+      - run: npm run prisma:generate
+      - run: npm run prisma:validate
+      - run: npm run db:deploy
+      - run: npm run db:deploy:test
+      - name: Comprobar que no hay deriva respecto del esquema
+        run: npx prisma migrate diff --config config/prisma.config.ts --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run test:integration
+      - run: npm run build
