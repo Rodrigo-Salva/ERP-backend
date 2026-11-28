@@ -41,7 +41,7 @@ export function configureApp(app: INestApplication): void {
       new DocumentBuilder()
         .setTitle('Tendio API')
         .setDescription(
-          'Acceso, organizaciones y catálogo de productos, categorías y unidades. Inventario y operaciones pendientes.',
+          'Acceso, organizaciones, catálogo, inventario, compras, ventas, caja, reportes y auditoría.',
         )
         .setVersion('0.1.0')
         .addBearerAuth()

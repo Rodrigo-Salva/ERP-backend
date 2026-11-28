@@ -14,7 +14,11 @@ import {
 import { Environment } from '../../../config/environment';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
-import { LoginInput, RegisterInput } from '../dto/auth.input';
+import {
+  ChangePasswordInput,
+  LoginInput,
+  RegisterInput,
+} from '../dto/auth.input';
 import { PasswordService } from './password.service';
 
 @Injectable()
@@ -208,6 +212,53 @@ export class AuthService {
           requestId,
           'session.logout',
         );
+    });
+  }
+
+  /** Conserva la sesión en uso y revoca las demás y los enlaces de recuperación. */
+  async changePassword(
+    principal: SessionPrincipal,
+    dto: ChangePasswordInput,
+    requestId: string,
+  ): Promise<void> {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: principal.userId },
+      select: { passwordHash: true },
+    });
+    // 400 y no 401: la sesión sigue siendo válida y el cliente no debe cerrarla.
+    if (!(await this.passwords.matches(dto.currentPassword, user.passwordHash)))
+      throw new BadRequestException('La contraseña actual no es correcta');
+    if (dto.newPassword === dto.currentPassword)
+      throw new BadRequestException(
+        'La contraseña nueva debe ser distinta de la actual',
+      );
+    const passwordHash = await this.passwords.hash(dto.newPassword);
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.user.updateMany({
+        where: { id: principal.userId, passwordHash: user.passwordHash },
+        data: { passwordHash },
+      });
+      if (updated.count !== 1)
+        throw new ConflictException('La contraseña ya fue cambiada');
+      const now = new Date();
+      await tx.session.updateMany({
+        where: {
+          userId: principal.userId,
+          id: { not: principal.sessionId },
+          revokedAt: null,
+        },
+        data: { revokedAt: now },
+      });
+      await tx.passwordReset.updateMany({
+        where: { userId: principal.userId, usedAt: null },
+        data: { usedAt: now },
+      });
+      await this.auditSessions(
+        tx,
+        principal.userId,
+        requestId,
+        'user.password_changed',
+      );
     });
   }
 

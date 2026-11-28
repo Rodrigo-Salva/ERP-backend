@@ -59,6 +59,8 @@ export const pageSchema = z
     q: z.string().trim().max(100).optional(),
     actorId: uuid.optional(),
     customerId: uuid.optional(),
+    /** Solo variantes: añade las existencias de ese almacén a cada resultado. */
+    warehouseId: uuid.optional(),
     status: z.string().max(20).optional(),
   })
   .strict()

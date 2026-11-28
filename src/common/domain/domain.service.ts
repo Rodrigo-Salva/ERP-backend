@@ -150,6 +150,8 @@ export class DomainService {
       permission?: string;
       key?: string;
       idempotent?: boolean;
+      /** Solo para cargas masivas; el resto usa transacciones cortas. */
+      timeout?: number;
     } = {},
   ): Promise<T> {
     if (
@@ -229,7 +231,7 @@ export class DomainService {
           },
           {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-            timeout: 15000,
+            timeout: options.timeout ?? 15000,
           },
         );
       } catch (error) {
@@ -346,6 +348,30 @@ export class DomainService {
       select: { id: true, name: true },
     });
     return new Map(rows.map((w) => [w.id, w.name]));
+  }
+  /** Deuda de un cliente: lo fiado menos lo devuelto contra la deuda y los abonos. */
+  async customerBalance(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    customerId: string,
+  ): Promise<Prisma.Decimal> {
+    const [sold, returned, paid] = await Promise.all([
+      tx.sale.aggregate({
+        where: { organizationId, customerId, confirmedAt: { not: null } },
+        _sum: { credit: true },
+      }),
+      tx.saleReturn.aggregate({
+        where: { organizationId, sale: { customerId } },
+        _sum: { creditApplied: true },
+      }),
+      tx.customerPayment.aggregate({
+        where: { organizationId, customerId },
+        _sum: { amount: true },
+      }),
+    ]);
+    return new Prisma.Decimal(sold._sum.credit ?? 0)
+      .minus(returned._sum.creditApplied ?? 0)
+      .minus(paid._sum.amount ?? 0);
   }
   quantity(value: string, precision: number): Prisma.Decimal {
     const quantity = new Prisma.Decimal(value);

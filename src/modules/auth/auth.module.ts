@@ -7,6 +7,7 @@ import { AuthService } from './services/auth.service';
 import { PasswordService } from './services/password.service';
 import { SessionGuard } from './guards/session.guard';
 import { DomainModule } from '../../common/domain/domain.module';
+import { MaintenanceService } from './services/maintenance.service';
 import { MailService } from './services/mail.service';
 
 @Module({
@@ -20,6 +21,7 @@ import { MailService } from './services/mail.service';
     AuthService,
     PasswordService,
     MailService,
+    MaintenanceService,
     { provide: APP_GUARD, useClass: SessionGuard },
   ],
   // Lo comparte con IdentityModule (correo, contraseñas y límite de peticiones).

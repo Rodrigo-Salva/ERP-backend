@@ -18,8 +18,10 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { InputDocs, InputPipe } from '../../../common/domain/input';
 import { RequestWithId } from '../../../common/http/request-context.middleware';
 import {
+  changePasswordSchema,
   loginSchema,
   registerSchema,
+  ChangePasswordInput,
   LoginInput,
   RegisterInput,
 } from '../dto/auth.input';
@@ -95,5 +97,20 @@ export class MeController {
   @ApiOkResponse({ type: ProfileResponseDto })
   profile(@Req() request: AuthenticatedRequest) {
     return this.auth.profile(request.auth.userId);
+  }
+
+  @Post('password')
+  @HttpCode(204)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @ApiOperation({
+    summary: 'Cambia la contraseña propia y cierra las demás sesiones',
+  })
+  @InputDocs(changePasswordSchema)
+  password(
+    @Body(new InputPipe(changePasswordSchema)) body: ChangePasswordInput,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.auth.changePassword(request.auth, body, request.requestId);
   }
 }

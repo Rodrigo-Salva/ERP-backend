@@ -23,12 +23,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
         : HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Error interno del servidor';
 
+    // Código estable para que el cliente distinga un caso sin depender del texto.
+    let code: string | undefined;
+
     if (statusCode === 503) {
       message = 'Servicio temporalmente no disponible';
     } else if (statusCode === 404) {
       message = 'Recurso no encontrado';
     } else if (exception instanceof HttpException && statusCode < 500) {
       const body = exception.getResponse();
+      if (typeof body === 'object' && 'code' in body)
+        code = typeof body.code === 'string' ? body.code : undefined;
       if (typeof body === 'string') message = body;
       else if ('message' in body && typeof body.message === 'string')
         message = body.message;
@@ -57,6 +62,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     response.status(statusCode).json({
       statusCode,
       message,
+      ...(code ? { code } : {}),
       requestId: request.requestId,
       timestamp: new Date().toISOString(),
     });
