@@ -333,6 +333,17 @@ npm run db:restore -- backups/erp-erp_dev-20261030T120000Z.dump
 npm run db:backup:verify          # respalda, restaura en una base temporal y compara conteos
 ```
 
+**Arranque con un clic (Windows):**
+
+```powershell
+.\scripts\tendio.ps1 -Shortcut    # una vez: crea el acceso directo "Tendio"
+.\scripts\tendio.ps1 -Stop        # detener
+```
+
+El acceso directo compila si hay commits nuevos, hace un respaldo antes de aplicar migraciones pendientes, arranca ambas partes solo para este equipo y abre el navegador. Requiere `frontend/` junto a `backend/`, `npm install` en los dos y PostgreSQL en marcha. Tras cambios sin commit usa `-Rebuild`. No lo uses mientras corre `npm run start:dev`. Registros en `.tmp/`.
+
+**Deudas con proveedores:** una recepción con `credit: true` queda debiéndose; `GET /suppliers/:id/account`, `POST /suppliers/:id/payments` (con `cashSessionId` sale de caja) y `POST /suppliers/:id/payments/:paymentId/void` (migración `supplier_debts`).
+
 **Respaldo automático (Windows):**
 
 ```powershell
