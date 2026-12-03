@@ -1,4 +1,4 @@
-# Backend del ERP - app
+# Backend del ERP - api add
 
 API con NestJS, TypeScript estricto y PostgreSQL mediante Prisma. La especificación está en [ERP-SPEC.md](../docs/ERP-SPEC.md).
 
