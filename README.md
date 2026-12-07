@@ -344,6 +344,8 @@ El acceso directo compila si hay commits nuevos, hace un respaldo antes de aplic
 
 **Deudas con proveedores:** una recepción con `credit: true` queda debiéndose; `GET /suppliers/:id/account`, `POST /suppliers/:id/payments` (con `cashSessionId` sale de caja) y `POST /suppliers/:id/payments/:paymentId/void` (migración `supplier_debts`).
 
+**Devolución a proveedor:** `POST /purchase-orders/:id/returns` (idempotente) saca stock de lo recibido, reduce primero la deuda con ese proveedor y registra como reembolso lo que sobre (`cashSessionId` opcional: entra a esa caja). `GET` del mismo recurso lista las devoluciones (migración `purchase_returns`).
+
 **Respaldo automático (Windows):**
 
 ```powershell
