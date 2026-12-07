@@ -6,6 +6,7 @@ const organizationTables = [
   'Quote',
   'CustomerPayment',
   'SupplierPayment',
+  'PurchaseReturn',
   'ProductPresentation',
   'SaleReturn',
   'Payment',
