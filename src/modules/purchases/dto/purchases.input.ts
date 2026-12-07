@@ -60,6 +60,18 @@ export const supplierPaymentSchema = z
 export const voidSupplierPaymentSchema = z
   .object({ cashSessionId: uuid.optional(), reason })
   .strict();
+export const purchaseReturnSchema = z
+  .object({
+    reason,
+    /** Caja donde entra el reembolso, si la devolución supera lo que se debe. */
+    cashSessionId: uuid.optional(),
+    lines: z
+      .array(z.object({ lineId: uuid, quantity, unitCost: amount }).strict())
+      .min(1)
+      .max(100),
+  })
+  .strict();
+export type PurchaseReturnInput = z.infer<typeof purchaseReturnSchema>;
 export type SupplierPaymentInput = z.infer<typeof supplierPaymentSchema>;
 export type VoidSupplierPaymentInput = z.infer<
   typeof voidSupplierPaymentSchema
