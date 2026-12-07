@@ -670,4 +670,84 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       items: [{ balance: '50' }],
     });
   });
+
+  it('devuelve mercadería al proveedor: baja stock, la deuda y el reembolso', async () => {
+    const { session } = await till();
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const stock = async () =>
+      Number(
+        (
+          await prisma.inventoryBalance.findFirstOrThrow({
+            where: { organizationId: org, variantId: variant.id },
+          })
+        ).quantity,
+      );
+    const drawer = async () =>
+      Number(
+        ((await get(`cash-sessions/${session}`).expect(200)).body as Body)
+          .currentExpected,
+      );
+    const supplier = (
+      await post('suppliers', { name: 'Devoluciones SA' }).expect(201)
+    ).body as Body;
+    const order = (
+      await post('purchase-orders', {
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        lines: [{ variantId: variant.id, quantity: '10', unitCost: '6.00' }],
+      }).expect(201)
+    ).body as Body;
+    const lineId = (order.lines as Body[])[0]!.id as string;
+    await post(`purchase-orders/${order.id}/send`, {}).expect(201);
+    await post(`purchase-orders/${order.id}/receipts`, {
+      credit: true,
+      lines: [{ lineId, quantity: '10', unitCost: '6.00' }],
+    }).expect(201);
+    const account = `suppliers/${supplier.id}/account`;
+    const returns = `purchase-orders/${order.id}/returns`;
+    const give = (quantity: string, extra: Body = {}, key?: string) =>
+      post(
+        returns,
+        {
+          reason: 'Producto dañado',
+          lines: [{ lineId, quantity, unitCost: '6.00' }],
+          ...extra,
+        },
+        key,
+      );
+    const start = await stock();
+
+    // Mientras se debe, la devolución reduce la deuda.
+    const key = `key-${randomUUID()}`;
+    expect((await give('4', {}, key).expect(201)).body).toMatchObject({
+      total: '24',
+      creditApplied: '24',
+      refund: '0',
+      balance: '36',
+    });
+    await give('4', {}, key).expect(201); // reintento
+    expect(await stock()).toBe(start - 4);
+    await give('7').expect(409); // solo quedan 6 por devolver
+    expect(await stock()).toBe(start - 4);
+
+    // Pagada la deuda, lo devuelto vuelve como dinero.
+    await post(`suppliers/${supplier.id}/payments`, { amount: '36.00' }).expect(
+      201,
+    );
+    const before = await drawer();
+    expect(
+      (await give('2', { cashSessionId: session }).expect(201)).body,
+    ).toMatchObject({ creditApplied: '0', refund: '12', balance: '0' });
+    expect(await drawer()).toBe(before + 12);
+    // Sin caja, el reembolso queda registrado fuera de ella.
+    expect((await give('2').expect(201)).body).toMatchObject({ refund: '12' });
+    expect(await drawer()).toBe(before + 12);
+    await give('3').expect(409); // de las 10 recibidas, ya se devolvieron 8
+    expect((await get(account).expect(200)).body).toMatchObject({
+      balance: '0',
+    });
+    expect((await get(returns).expect(200)).body).toHaveLength(3);
+  });
 });
