@@ -213,6 +213,7 @@ model PurchaseOrder {
   supplier           Supplier            @relation("PurchaseOrder_supplier_fkey", fields: [organizationId, supplierId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseOrder_supplier_fkey")
   actor              User                @relation("PurchaseOrder_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseOrder_actorId_fkey")
   goodsReceipt_order GoodsReceipt[]      @relation("GoodsReceipt_order_fkey")
+  returns            PurchaseReturn[]    @relation("PurchaseReturn_order_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, createdAt])
@@ -229,6 +230,7 @@ model PurchaseOrderLine {
   unitCost        Decimal        @db.Decimal(18, 4)
   order           PurchaseOrder  @relation(fields: [organizationId, purchaseOrderId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
   variant         ProductVariant @relation("PurchaseOrderLine_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseOrderLine_variant_fkey")
+  returned        Decimal        @default(0) @db.Decimal(18, 3)
 
   @@unique([organizationId, id])
   @@unique([organizationId, purchaseOrderId, variantId, factor], map: "PurchaseOrderLine_org_order_variant_factor_key")
@@ -335,6 +337,7 @@ model CashSession {
   expense_session      Expense[]         @relation("Expense_session_fkey")
   customerPayments     CustomerPayment[] @relation("CustomerPayment_session_fkey")
   supplierPayments     SupplierPayment[] @relation("SupplierPayment_session_fkey")
+  purchaseReturns      PurchaseReturn[]  @relation("PurchaseReturn_session_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, createdAt])
@@ -611,6 +614,7 @@ model User {
   customerPayment_actor   CustomerPayment[]   @relation("CustomerPayment_actorId_fkey")
   quote_actor             Quote[]             @relation("Quote_actorId_fkey")
   supplierPayments SupplierPayment[] @relation("SupplierPayment_actorId_fkey")
+  purchaseReturns  PurchaseReturn[] @relation("PurchaseReturn_actorId_fkey")
 }
 
 model Membership {
@@ -756,4 +760,23 @@ model SupplierPayment {
   actor          User             @relation("SupplierPayment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "SupplierPayment_actorId_fkey")
 
   @@index([organizationId, supplierId, createdAt])
+}
+
+model PurchaseReturn {
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @db.Uuid
+  purchaseOrderId String        @db.Uuid
+  actorId         String        @db.Uuid
+  cashSessionId   String?       @db.Uuid
+  lines           Json
+  total           Decimal       @db.Decimal(18, 4)
+  creditApplied   Decimal       @db.Decimal(18, 4)
+  refund          Decimal       @db.Decimal(18, 4)
+  reason          String        @db.VarChar(300)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  order           PurchaseOrder @relation("PurchaseReturn_order_fkey", fields: [organizationId, purchaseOrderId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseReturn_order_fkey")
+  session         CashSession?  @relation("PurchaseReturn_session_fkey", fields: [organizationId, cashSessionId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseReturn_session_fkey")
+  actor           User          @relation("PurchaseReturn_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseReturn_actorId_fkey")
+
+  @@index([organizationId, purchaseOrderId])
 }
