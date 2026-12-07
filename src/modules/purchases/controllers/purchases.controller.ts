@@ -29,11 +29,14 @@ import {
   supplierPatch,
   purchaseSchema,
   receiptSchema,
+  purchaseReturnSchema,
+  PurchaseReturnInput,
   supplierPaymentSchema,
   SupplierPaymentInput,
   voidSupplierPaymentSchema,
   VoidSupplierPaymentInput,
 } from '../dto/purchases.input';
+import { PurchaseReturnsService } from '../services/purchase-returns.service';
 import { SupplierAccountService } from '../services/supplier-account.service';
 @ApiTags('purchases')
 @ApiBearerAuth()
@@ -42,7 +45,30 @@ export class PurchasesController {
   constructor(
     private readonly service: PurchasesService,
     private readonly accounts: SupplierAccountService,
+    private readonly returns: PurchaseReturnsService,
   ) {}
+
+  @Get('purchase-orders/:id/returns')
+  giveBacks(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.returns.list(actor(req, org), id);
+  }
+
+  @Post('purchase-orders/:id/returns')
+  @InputDocs(purchaseReturnSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  giveBack(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(purchaseReturnSchema)) body: PurchaseReturnInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.returns.giveBack(actor(req, org), id, body, key);
+  }
 
   @Get('suppliers/:id/account')
   account(
