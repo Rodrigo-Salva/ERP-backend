@@ -28,7 +28,7 @@ export class SupplierAccountService {
   ): Promise<Map<string, Prisma.Decimal>> {
     const totals = new Map<string, Prisma.Decimal>();
     if (!ids.length) return totals;
-    const [receipts, payments] = await Promise.all([
+    const [receipts, payments, returns] = await Promise.all([
       db.goodsReceipt.findMany({
         where: {
           organizationId,
@@ -42,10 +42,22 @@ export class SupplierAccountService {
         where: { organizationId, supplierId: { in: ids } },
         _sum: { amount: true },
       }),
+      db.purchaseReturn.findMany({
+        where: {
+          organizationId,
+          creditApplied: { gt: 0 },
+          order: { supplierId: { in: ids } },
+        },
+        select: {
+          creditApplied: true,
+          order: { select: { supplierId: true } },
+        },
+      }),
     ]);
     const add = (id: string, amount: Prisma.Decimal) =>
       totals.set(id, (totals.get(id) ?? new Prisma.Decimal(0)).plus(amount));
     for (const r of receipts) add(r.order.supplierId, r.credit);
+    for (const r of returns) add(r.order.supplierId, r.creditApplied.negated());
     for (const p of payments)
       add(p.supplierId, (p._sum.amount ?? new Prisma.Decimal(0)).negated());
     return totals;
@@ -74,7 +86,7 @@ export class SupplierAccountService {
     await this.domain.authorize(this.domain.db, actor, 'manage');
     await this.find(actor, id);
     const { organizationId } = actor;
-    const [balance, receipts, payments] = await Promise.all([
+    const [balance, receipts, payments, returns] = await Promise.all([
       this.balance(this.domain.db, organizationId, id),
       this.domain.db.goodsReceipt.findMany({
         where: {
@@ -91,6 +103,15 @@ export class SupplierAccountService {
         take: 50,
         include: { voidedBy: { select: { id: true } } },
       }),
+      this.domain.db.purchaseReturn.findMany({
+        where: {
+          organizationId,
+          creditApplied: { gt: 0 },
+          order: { supplierId: id },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }),
     ]);
     const entries = [
       ...receipts.map((r) => ({
@@ -99,6 +120,15 @@ export class SupplierAccountService {
         at: r.createdAt,
         detail: '',
         amount: r.credit,
+        fromCash: false,
+        voided: false,
+      })),
+      ...returns.map((r) => ({
+        id: r.id,
+        kind: 'RETURN',
+        at: r.createdAt,
+        detail: r.reason,
+        amount: r.creditApplied.negated(),
         fromCash: false,
         voided: false,
       })),
