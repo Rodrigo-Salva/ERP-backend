@@ -19,6 +19,13 @@ import {
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { CashService } from '../services/cash.service';
+import { RecurringExpensesService } from '../services/recurring-expenses.service';
+import {
+  recurringExpenseSchema,
+  RecurringExpenseInput,
+  registerRecurringSchema,
+  RegisterRecurringInput,
+} from '../dto/cash.input';
 import {
   cashMovementSchema,
   closeCashSchema,
@@ -36,7 +43,46 @@ import {
 @ApiBearerAuth()
 @Controller('organizations/:organizationId')
 export class CashController {
-  constructor(private readonly cash: CashService) {}
+  constructor(
+    private readonly cash: CashService,
+    private readonly recurring: RecurringExpensesService,
+  ) {}
+  @Get('recurring-expenses')
+  recurringList(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+  ) {
+    return this.recurring.list(actor(req, org));
+  }
+  @Post('recurring-expenses')
+  @InputDocs(recurringExpenseSchema)
+  recurringCreate(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Body(new InputPipe(recurringExpenseSchema)) body: RecurringExpenseInput,
+  ) {
+    return this.recurring.create(actor(req, org), body);
+  }
+  @Post('recurring-expenses/:id/archive')
+  recurringArchive(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.recurring.archive(actor(req, org), id);
+  }
+  @Post('recurring-expenses/:id/register')
+  @InputDocs(registerRecurringSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  recurringRegister(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(registerRecurringSchema)) body: RegisterRecurringInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.recurring.register(actor(req, org), id, body, key);
+  }
   @Get('cash-registers')
   registersList(
     @Req() req: AuthenticatedRequest,
