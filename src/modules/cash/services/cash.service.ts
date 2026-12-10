@@ -254,58 +254,64 @@ export class CashService {
       }),
     };
   }
+  /** Crea el gasto y, si sale de una caja, su salida de efectivo. Dentro de una transacción. */
+  async recordExpense(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    body: ExpenseInput,
+  ) {
+    if (
+      !(await tx.expenseCategory.findFirst({
+        where: {
+          id: body.categoryId,
+          organizationId: actor.organizationId,
+          archivedAt: null,
+        },
+      }))
+    )
+      throw new NotFoundException('Categoría de gasto no encontrada');
+    const settings = await tx.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+    });
+    const amount = this.domain.money(body.amount, settings.moneyPrecision);
+    if (amount.lte(0))
+      throw new BadRequestException('El gasto debe ser positivo');
+    if (body.cashSessionId) {
+      const cash = await this.session(tx, actor, body.cashSessionId);
+      if (cash.branchId !== body.branchId)
+        throw new BadRequestException('La caja pertenece a otra sucursal');
+    }
+    const expense = await tx.expense.create({
+      data: {
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        ...body,
+        amount,
+        occurredAt: new Date(body.occurredAt),
+      },
+    });
+    if (body.cashSessionId)
+      await this.movement(
+        tx,
+        actor,
+        body.cashSessionId,
+        amount.negated(),
+        'EXPENSE',
+        expense.id,
+        body.description,
+      );
+    await this.domain.audit(tx, actor, 'expense.created', expense.id, {
+      amount,
+    });
+    return expense;
+  }
   expense(actor: Actor, body: ExpenseInput, key?: string) {
     return this.domain.run(
       actor,
       'manage',
       'expense.create',
       body,
-      async (tx) => {
-        if (
-          !(await tx.expenseCategory.findFirst({
-            where: {
-              id: body.categoryId,
-              organizationId: actor.organizationId,
-              archivedAt: null,
-            },
-          }))
-        )
-          throw new NotFoundException('Categoría de gasto no encontrada');
-        const settings = await tx.organization.findUniqueOrThrow({
-          where: { id: actor.organizationId },
-        });
-        const amount = this.domain.money(body.amount, settings.moneyPrecision);
-        if (amount.lte(0))
-          throw new BadRequestException('El gasto debe ser positivo');
-        if (body.cashSessionId) {
-          const cash = await this.session(tx, actor, body.cashSessionId);
-          if (cash.branchId !== body.branchId)
-            throw new BadRequestException('La caja pertenece a otra sucursal');
-        }
-        const expense = await tx.expense.create({
-          data: {
-            organizationId: actor.organizationId,
-            actorId: actor.userId,
-            ...body,
-            amount,
-            occurredAt: new Date(body.occurredAt),
-          },
-        });
-        if (body.cashSessionId)
-          await this.movement(
-            tx,
-            actor,
-            body.cashSessionId,
-            amount.negated(),
-            'EXPENSE',
-            expense.id,
-            body.description,
-          );
-        await this.domain.audit(tx, actor, 'expense.created', expense.id, {
-          amount,
-        });
-        return expense;
-      },
+      (tx) => this.recordExpense(tx, actor, body),
       {
         branchId: body.branchId,
         permission: body.cashSessionId ? 'cash.adjust' : undefined,
