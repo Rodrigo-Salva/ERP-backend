@@ -495,6 +495,26 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     ).body as Body;
     await post(`purchase-orders/${order.id}/send`, {}).expect(201);
     expect(await suggestions()).toEqual([]);
+    await post(`purchase-orders/${order.id}/cancel`, {}).expect(201);
+    // Una orden cancelada no cuenta ni como pedido ni como último proveedor.
+    expect(await suggestions()).toEqual([
+      expect.objectContaining({ supplierId: null, unitCost: '6' }),
+    ]);
+    const draft = (
+      await post('purchase-orders', {
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        lines: [{ variantId: variant.id, quantity: '7', unitCost: '5.50' }],
+      }).expect(201)
+    ).body as Body;
+    expect(await suggestions()).toEqual([
+      expect.objectContaining({
+        supplierId: supplier.id,
+        supplierName: 'Proveedor',
+        unitCost: '5.5',
+      }),
+    ]);
+    await post(`purchase-orders/${draft.id}/send`, {}).expect(201);
     await get(`inventory/restock?warehouseId=${randomUUID()}`).expect(404);
   });
 
@@ -822,5 +842,94 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     expect(await list()).toMatchObject({ items: [{ paidThisMonth: true }] });
     await post(`recurring-expenses/${rent.id}/archive`, {}).expect(201);
     expect(await list()).toMatchObject({ items: [] });
+  });
+
+  it('avisa lo que vence, descontando lo vendido desde el lote más antiguo', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('YOGUR', { initialStock: '10' })],
+    }).expect(201);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'YOGUR' },
+    });
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const batch = (quantity: string, expiresOn: string) =>
+      post('inventory/expiry', {
+        warehouseId: warehouse,
+        variantId: variant.id,
+        quantity,
+        expiresOn,
+      }).expect(201);
+    const old = (await batch('6', day(-3))).body as Body;
+    await batch('7', day(10));
+    await batch('2', day(200));
+    const expiring = async (days = 30) =>
+      (await get(`inventory/expiring?days=${days}`).expect(200)).body
+        .items as Body[];
+    // 10 en stock: 2 son del lote lejano, 7 del que vence pronto y 1 del vencido.
+    expect(await expiring()).toEqual([
+      expect.objectContaining({ quantity: '1', expired: true }),
+      expect.objectContaining({ quantity: '7', expired: false }),
+    ]);
+    expect(await expiring(365)).toHaveLength(3);
+    await post(`inventory/expiry/${old.id}/dismiss`, {}).expect(201);
+    expect(await expiring()).toEqual([
+      expect.objectContaining({ quantity: '7' }),
+    ]);
+
+    // Al recibir una compra se puede anotar el vencimiento.
+    const supplier = await prisma.supplier.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const order = (
+      await post('purchase-orders', {
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        lines: [{ variantId: variant.id, quantity: '4', unitCost: '6.00' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`purchase-orders/${order.id}/send`, {}).expect(201);
+    await post(`purchase-orders/${order.id}/receipts`, {
+      lines: [
+        {
+          lineId: order.lines[0].id,
+          quantity: '4',
+          unitCost: '6.00',
+          expiresOn: day(20),
+        },
+      ],
+    }).expect(201);
+    expect((await expiring()).map((i) => i.expiresOn)).toEqual([
+      day(10),
+      day(20),
+    ]);
+  });
+
+  it('aplica la promoción "3 por 25" al vender', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('PROMO', { initialStock: '10' })],
+    }).expect(201);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PROMO' },
+    });
+    const url = `products/${variant.productId}/variants/${variant.id}`;
+    await patch(url, { promoQty: '3' }).expect(400); // falta el precio
+    await patch(url, { promoQty: '3', promoPrice: '25.00' }).expect(200);
+    const { session, cash } = await till();
+    const sale = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines: [{ variantId: variant.id, quantity: '4' }],
+      }).expect(201)
+    ).body as Body;
+    // 3 por 25 más 1 a 10.
+    expect(sale).toMatchObject({ gross: '40', discount: '5', total: '35' });
+    await post(`sales/${sale.id}/confirm`, {
+      payments: [{ methodId: cash, amount: '35.00' }],
+      expectedTotal: '35.00',
+    }).expect(201);
   });
 });
