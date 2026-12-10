@@ -39,7 +39,13 @@ export class SalesReportService {
       this.domain.db.sale.aggregate({
         where,
         _count: true,
-        _sum: { gross: true, discount: true, tax: true, total: true },
+        _sum: {
+          gross: true,
+          discount: true,
+          tax: true,
+          total: true,
+          credit: true,
+        },
       }),
       this.domain.db.saleReturn.aggregate({
         where: returnsWhere,
@@ -99,6 +105,7 @@ export class SalesReportService {
       saleCount: sales._count,
       gross: dec(sales._sum.gross),
       discount: dec(sales._sum.discount),
+      credit: dec(sales._sum.credit),
       salesTotal: total,
       returnsTotal: refund,
       netTax: tax,
