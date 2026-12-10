@@ -192,6 +192,11 @@ export class InventoryService {
         sold: string;
         pending: string;
         suggested: string;
+        /** Proveedor de la última compra, si alguna vez se compró. */
+        supplierId: string | null;
+        supplierName: string | null;
+        /** Costo por unidad de esa compra, o el del catálogo. */
+        unitCost: string;
       }>
     >`
       WITH sold AS (
@@ -205,20 +210,31 @@ export class InventoryService {
         WHERE o."organizationId"=${actor.organizationId}::uuid AND o."warehouseId"=${warehouseId}::uuid
           AND o.status IN ('SENT','PARTIAL')
         GROUP BY l."variantId"
+      ), latest AS (
+        SELECT DISTINCT ON (l."variantId") l."variantId", s.id AS "supplierId", s.name AS "supplierName",
+          ROUND(l."unitCost" / l.factor, 4) AS "unitCost"
+        FROM "PurchaseOrderLine" l
+        JOIN "PurchaseOrder" o ON o.id=l."purchaseOrderId"
+        JOIN "Supplier" s ON s.id=o."supplierId" AND s."archivedAt" IS NULL
+        WHERE o."organizationId"=${actor.organizationId}::uuid AND o.status<>'CANCELLED'
+        ORDER BY l."variantId", o."createdAt" DESC
       ), rows AS (
         SELECT v.id AS "variantId", v.sku,
           CASE WHEN v."isDefault" THEN p.name ELSE p.name || ' - ' || v.name END AS name,
           COALESCE(b.quantity,0) AS quantity, COALESCE(s.total,0) AS sold, COALESCE(n.total,0) AS pending,
-          COALESCE(s.total,0) + p."lowStockThreshold" - COALESCE(b.quantity,0) - COALESCE(n.total,0) AS suggested
+          COALESCE(s.total,0) + p."lowStockThreshold" - COALESCE(b.quantity,0) - COALESCE(n.total,0) AS suggested,
+          t."supplierId", t."supplierName", COALESCE(t."unitCost", v.cost) AS "unitCost"
         FROM "ProductVariant" v
         JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId"
         LEFT JOIN "InventoryBalance" b ON b."variantId"=v.id AND b."warehouseId"=${warehouseId}::uuid
         LEFT JOIN sold s ON s."variantId"=v.id
         LEFT JOIN pending n ON n."variantId"=v.id
+        LEFT JOIN latest t ON t."variantId"=v.id
         WHERE v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
       )
       SELECT "variantId", sku, name, trim_scale(quantity)::text AS quantity, trim_scale(sold)::text AS sold,
-        trim_scale(pending)::text AS pending, trim_scale(suggested)::text AS suggested
+        trim_scale(pending)::text AS pending, trim_scale(suggested)::text AS suggested,
+        "supplierId", "supplierName", trim_scale("unitCost")::text AS "unitCost"
       FROM rows WHERE suggested > 0 ORDER BY rows.suggested DESC, sku LIMIT 200`;
   }
   /**
