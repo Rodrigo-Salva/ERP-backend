@@ -158,3 +158,25 @@ describe('Días completos en la zona de la tienda (dayBounds)', () => {
     });
   });
 });
+
+describe('promoción por cantidad', () => {
+  const promo = { quantity: D('3'), price: D('10') };
+  const totals = (quantity: string, rate = '0') =>
+    show(lineTotals(D('4'), D(quantity), D(rate), D('0'), false, 2, promo));
+
+  it('cobra la promoción por cada grupo completo y el resto normal', () => {
+    expect(totals('2').total).toBe('8');
+    expect(totals('3').total).toBe('10');
+    expect(totals('7').total).toBe('24');
+  });
+
+  it('aplica el descuento manual sobre el precio ya promocionado', () => {
+    expect(totals('3', '10')).toMatchObject({ discount: '3', total: '9' });
+  });
+
+  it('no encarece si la promoción es peor que el precio', () => {
+    expect(
+      show(lineTotals(D('3'), D('3'), D('0'), D('0'), false, 2, promo)).total,
+    ).toBe('9');
+  });
+});

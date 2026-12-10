@@ -39,6 +39,13 @@ const unitPrice = (
   quantity.gte(variant.wholesaleMinQty)
     ? variant.wholesalePrice
     : variant.price;
+const promoOf = (variant: {
+  promoQty: Prisma.Decimal | null;
+  promoPrice: Prisma.Decimal | null;
+}) =>
+  variant.promoQty && variant.promoPrice
+    ? { quantity: variant.promoQty, price: variant.promoPrice }
+    : null;
 const lineName = (
   variant: { isDefault: boolean; name: string; product: { name: string } },
   presentation: { name: string } | null,
@@ -145,6 +152,8 @@ export class SalesService {
           settings.taxRate,
           settings.taxIncluded,
           settings.moneyPrecision,
+          // La promoción es de la unidad suelta, no de cajas ni paquetes.
+          presentation ? null : promoOf(variant),
         ),
       });
     }
@@ -265,6 +274,7 @@ export class SalesService {
             settings.taxRate,
             settings.taxIncluded,
             settings.moneyPrecision,
+            presentation ? null : promoOf(variant),
           );
           totals.push(calculated);
           const moved = await this.inventory.move(

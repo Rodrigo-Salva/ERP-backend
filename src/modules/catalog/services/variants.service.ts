@@ -197,6 +197,13 @@ export class VariantsService {
           throw new BadRequestException(
             'El precio por mayor necesita precio y cantidad mínima',
           );
+        if (
+          (wholesale(data.promoPrice, current?.promoPrice) == null) !==
+          (wholesale(data.promoQty, current?.promoQty) == null)
+        )
+          throw new BadRequestException(
+            'La promoción necesita cantidad y precio',
+          );
         if (id) {
           const before = await tx.productVariant.findFirst({
             where: { id, productId, organizationId: actor.organizationId },

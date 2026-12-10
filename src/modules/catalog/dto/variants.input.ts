@@ -22,6 +22,12 @@ export const variantSchema = z
     /** Precio por unidad a partir de `wholesaleMinQty`; ambos o ninguno. */
     wholesalePrice: amount.nullable().optional(),
     wholesaleMinQty: quantity.nullable().optional(),
+    /** "`promoQty` unidades por `promoPrice`"; ambos o ninguno. */
+    promoPrice: amount.nullable().optional(),
+    promoQty: quantity
+      .refine((v) => Number(v) > 1, 'La promoción es desde 2 unidades')
+      .nullable()
+      .optional(),
   })
   .strict();
 export const variantPatch = variantSchema
