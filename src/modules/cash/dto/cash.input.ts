@@ -22,6 +22,21 @@ export const expenseSchema = z
   })
   .strict();
 
+export const recurringExpenseSchema = z
+  .object({
+    branchId: uuid,
+    categoryId: uuid,
+    description: reason,
+    amount,
+    dayOfMonth: z.number().int().min(1).max(31),
+  })
+  .strict();
+export const registerRecurringSchema = z
+  .object({ cashSessionId: uuid.optional() })
+  .strict();
+export type RecurringExpenseInput = z.infer<typeof recurringExpenseSchema>;
+export type RegisterRecurringInput = z.infer<typeof registerRecurringSchema>;
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type OpenCashInput = z.infer<typeof openCashSchema>;
 export type CloseCashInput = z.infer<typeof closeCashSchema>;
