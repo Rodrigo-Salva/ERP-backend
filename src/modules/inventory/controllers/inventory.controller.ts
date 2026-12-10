@@ -26,7 +26,12 @@ import {
   countSchema,
   TransferInput,
   transferSchema,
+  ExpiringQuery,
+  expiringSchema,
+  ExpiryInput,
+  expirySchema,
 } from '../dto/inventory.input';
+import { ExpiryService } from '../services/expiry.service';
 import { InventoryService } from '../services/inventory.service';
 export const actor = (req: AuthenticatedRequest, organizationId: string) => ({
   organizationId,
@@ -37,7 +42,35 @@ export const actor = (req: AuthenticatedRequest, organizationId: string) => ({
 @ApiBearerAuth()
 @Controller('organizations/:organizationId/inventory')
 export class InventoryController {
-  constructor(private readonly service: InventoryService) {}
+  constructor(
+    private readonly service: InventoryService,
+    private readonly expiry: ExpiryService,
+  ) {}
+  @Get('expiring')
+  expiring(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(expiringSchema)) q: ExpiringQuery,
+  ) {
+    return this.expiry.expiring(actor(req, org), q);
+  }
+  @Post('expiry')
+  @InputDocs(expirySchema)
+  addExpiry(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Body(new InputPipe(expirySchema)) body: ExpiryInput,
+  ) {
+    return this.expiry.add(actor(req, org), body);
+  }
+  @Post('expiry/:id/dismiss')
+  dismissExpiry(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.expiry.dismiss(actor(req, org), id);
+  }
   @Get('balances')
   balances(
     @Req() req: AuthenticatedRequest,

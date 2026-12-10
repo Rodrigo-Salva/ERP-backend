@@ -48,6 +48,22 @@ export const restockSchema = z
     days: z.coerce.number().int().min(1).max(180).default(30),
   })
   .strict();
+export const expiringSchema = z
+  .object({
+    days: z.coerce.number().int().min(0).max(365).default(30),
+    branchId: uuid.optional(),
+  })
+  .strict();
+export const expirySchema = z
+  .object({
+    warehouseId: uuid,
+    variantId: uuid,
+    quantity,
+    expiresOn: z.iso.date(),
+  })
+  .strict();
+export type ExpiringQuery = z.infer<typeof expiringSchema>;
+export type ExpiryInput = z.infer<typeof expirySchema>;
 export type RestockQuery = z.infer<typeof restockSchema>;
 export type AdjustmentInput = z.infer<typeof adjustmentSchema>;
 export type TransferInput = z.infer<typeof transferSchema>;

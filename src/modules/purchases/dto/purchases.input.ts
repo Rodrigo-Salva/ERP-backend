@@ -44,7 +44,17 @@ export const receiptSchema = z
     /** La mercadería queda debiéndose al proveedor. */
     credit: z.boolean().optional(),
     lines: z
-      .array(z.object({ lineId: uuid, quantity, unitCost: amount }).strict())
+      .array(
+        z
+          .object({
+            lineId: uuid,
+            quantity,
+            unitCost: amount,
+            /** Fecha de vencimiento de lo recibido, si el producto vence. */
+            expiresOn: z.iso.date().optional(),
+          })
+          .strict(),
+      )
       .min(1)
       .max(100),
   })

@@ -374,6 +374,17 @@ export class PurchasesService {
             'Recepción de compra',
             new Prisma.Decimal(input.unitCost).div(line.factor),
           );
+          if (input.expiresOn)
+            await tx.expiryBatch.create({
+              data: {
+                organizationId: actor.organizationId,
+                branchId: order.branchId,
+                warehouseId: order.warehouseId,
+                variantId: line.variantId,
+                quantity: quantity.mul(line.factor),
+                expiresOn: new Date(input.expiresOn),
+              },
+            });
           await tx.purchaseOrderLine.update({
             where: { id: line.id },
             data: { received: line.received.plus(quantity) },
