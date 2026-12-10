@@ -346,6 +346,8 @@ El acceso directo compila si hay commits nuevos, hace un respaldo antes de aplic
 
 **Devolución a proveedor:** `POST /purchase-orders/:id/returns` (idempotente) saca stock de lo recibido, reduce primero la deuda con ese proveedor y registra como reembolso lo que sobre (`cashSessionId` opcional: entra a esa caja). `GET` del mismo recurso lista las devoluciones (migración `purchase_returns`).
 
+**Favoritos, productos y gastos fijos** (migración `favorites_recurring`): `PATCH` de una variante acepta `favorite` y `GET /variants?favorite=true` las lista. `GET /product-insights?days=30` (gestión) da ganancia y margen por producto y el stock sin ventas. `GET|POST /recurring-expenses`, `POST /recurring-expenses/:id/register` (una vez por mes, idempotente) y `…/:id/archive`.
+
 **Respaldo automático (Windows):**
 
 ```powershell
