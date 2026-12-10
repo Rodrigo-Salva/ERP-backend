@@ -33,6 +33,7 @@ export class VariantsService {
       where: {
         organizationId: actor.organizationId,
         ...(productId ? { productId } : {}),
+        ...(q.favorite ? { favorite: true } : {}),
         archivedAt: q.status === 'archived' ? { not: null } : null,
         product: { archivedAt: null },
         ...(q.q

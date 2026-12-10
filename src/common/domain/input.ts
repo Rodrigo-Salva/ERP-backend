@@ -61,6 +61,8 @@ export const pageSchema = z
     customerId: uuid.optional(),
     /** Solo variantes: añade las existencias de ese almacén a cada resultado. */
     warehouseId: uuid.optional(),
+    /** Solo variantes: únicamente las marcadas como favoritas. */
+    favorite: z.literal('true').optional(),
     status: z.string().max(20).optional(),
   })
   .strict()
