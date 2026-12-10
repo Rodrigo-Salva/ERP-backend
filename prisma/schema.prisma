@@ -296,6 +296,7 @@ model ExpenseCategory {
   archivedAt       DateTime?    @db.Timestamptz(3)
   organization     Organization @relation("ExpenseCategory_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ExpenseCategory_organizationId_fkey")
   expense_category Expense[]    @relation("Expense_category_fkey")
+  recurringExpenses RecurringExpense[] @relation("RecurringExpense_category_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, name])
@@ -536,6 +537,7 @@ model Branch {
   cashSession_branch                 CashSession[]      @relation("CashSession_branch_fkey")
   expense_branch                     Expense[]          @relation("Expense_branch_fkey")
   quotes                             Quote[]            @relation("Quote_branch_fkey")
+  recurringExpenses RecurringExpense[] @relation("RecurringExpense_branch_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, code])
@@ -736,6 +738,8 @@ model ProductVariant {
   wholesaleMinQty           Decimal?              @db.Decimal(18, 3)
 
   // Un índice parcial en la migración permite como máximo una variante predeterminada.
+  favorite Boolean @default(false)
+
   @@unique([organizationId, id])
   @@unique([organizationId, sku])
   @@unique([organizationId, barcode])
@@ -779,4 +783,21 @@ model PurchaseReturn {
   actor           User          @relation("PurchaseReturn_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PurchaseReturn_actorId_fkey")
 
   @@index([organizationId, purchaseOrderId])
+}
+
+model RecurringExpense {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  branchId       String          @db.Uuid
+  categoryId     String          @db.Uuid
+  description    String          @db.VarChar(300)
+  amount         Decimal         @db.Decimal(18, 4)
+  dayOfMonth     Int
+  lastMonth      String?         @db.VarChar(7)
+  archivedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  branch         Branch          @relation("RecurringExpense_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "RecurringExpense_branch_fkey")
+  category       ExpenseCategory @relation("RecurringExpense_category_fkey", fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "RecurringExpense_category_fkey")
+
+  @@index([organizationId, branchId])
 }
