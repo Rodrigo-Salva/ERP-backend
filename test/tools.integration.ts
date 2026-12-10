@@ -750,4 +750,77 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     });
     expect((await get(returns).expect(200)).body).toHaveLength(3);
   });
+
+  it('marca favoritos y los lista solos', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    expect(
+      (await get('variants?favorite=true').expect(200)).body,
+    ).toMatchObject({ items: [] });
+    await patch(`products/${variant.productId}/variants/${variant.id}`, {
+      favorite: true,
+    }).expect(200);
+    expect(
+      (await get('variants?favorite=true').expect(200)).body,
+    ).toMatchObject({ items: [{ sku: 'PAN' }] });
+  });
+
+  it('muestra la ganancia por producto y el stock que no se vende', async () => {
+    const report = async () =>
+      (await get('product-insights?days=30').expect(200)).body as Body;
+    const first = await report();
+    const bread = (first.best as Body[]).find((p) => p.sku === 'PAN')!;
+    expect(Number(bread.profit)).toBeGreaterThan(0);
+    // Un artículo antiguo con stock y sin ventas cuenta como parado.
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('PARADO', { initialStock: '5' })],
+    }).expect(201);
+    const idle = async () =>
+      ((await report()).idle as Body[]).find((p) => p.sku === 'PARADO');
+    expect(await idle()).toBeUndefined(); // recién creado
+    await prisma.productVariant.updateMany({
+      where: { organizationId: org, sku: 'PARADO' },
+      data: { createdAt: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000) },
+    });
+    expect(Number((await idle())!.value)).toBe(30);
+    await get('product-insights?days=1').expect(400);
+  });
+
+  it('registra un gasto fijo una sola vez al mes', async () => {
+    const { session } = await till();
+    const { branchId } = await prisma.cashRegister.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const category = await prisma.expenseCategory.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const rent = (
+      await post('recurring-expenses', {
+        branchId,
+        categoryId: category.id,
+        description: 'Internet',
+        amount: '15.00',
+        dayOfMonth: 5,
+      }).expect(201)
+    ).body as Body;
+    const list = async () =>
+      (await get('recurring-expenses').expect(200)).body as Body;
+    expect(await list()).toMatchObject({ items: [{ paidThisMonth: false }] });
+    const before = await prisma.expense.count({
+      where: { organizationId: org },
+    });
+    const register = `recurring-expenses/${rent.id}/register`;
+    const key = `key-${randomUUID()}`;
+    await post(register, { cashSessionId: session }, key).expect(201);
+    await post(register, { cashSessionId: session }, key).expect(201); // reintento
+    await post(register, {}).expect(409);
+    expect(await prisma.expense.count({ where: { organizationId: org } })).toBe(
+      before + 1,
+    );
+    expect(await list()).toMatchObject({ items: [{ paidThisMonth: true }] });
+    await post(`recurring-expenses/${rent.id}/archive`, {}).expect(201);
+    expect(await list()).toMatchObject({ items: [] });
+  });
 });
