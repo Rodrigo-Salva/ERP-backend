@@ -4,6 +4,7 @@ import { PrismaService } from '../src/database/prisma.service';
 // desprotegen dentro de esta transacción de limpieza de pruebas.
 const organizationTables = [
   'RecurringExpense',
+  'ExpiryBatch',
   'Quote',
   'CustomerPayment',
   'SupplierPayment',

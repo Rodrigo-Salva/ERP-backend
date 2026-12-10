@@ -157,6 +157,22 @@ model CustomerPayment {
   @@index([organizationId, customerId, createdAt])
 }
 
+model ExpiryBatch {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  branchId       String         @db.Uuid
+  warehouseId    String         @db.Uuid
+  variantId      String         @db.Uuid
+  quantity       Decimal        @db.Decimal(18, 3)
+  expiresOn      DateTime       @db.Date
+  dismissedAt    DateTime?      @db.Timestamptz(3)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  warehouse      Warehouse      @relation("ExpiryBatch_warehouse_fkey", fields: [organizationId, branchId, warehouseId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "ExpiryBatch_warehouse_fkey")
+  variant        ProductVariant @relation("ExpiryBatch_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ExpiryBatch_variant_fkey")
+
+  @@index([organizationId, warehouseId, variantId])
+}
+
 model InventoryBalance {
   id             String         @id @default(uuid()) @db.Uuid
   organizationId String         @db.Uuid
@@ -544,6 +560,7 @@ model Branch {
 }
 
 model Warehouse {
+  expiryBatches               ExpiryBatch[]       @relation("ExpiryBatch_warehouse_fkey")
   id                          String              @id @default(uuid()) @db.Uuid
   organizationId              String              @db.Uuid
   branchId                    String              @db.Uuid
@@ -736,9 +753,12 @@ model ProductVariant {
   presentations             ProductPresentation[] @relation("ProductPresentation_variant_fkey")
   wholesalePrice            Decimal?              @db.Decimal(18, 4)
   wholesaleMinQty           Decimal?              @db.Decimal(18, 3)
+  promoPrice Decimal? @db.Decimal(18, 4)
+  promoQty   Decimal? @db.Decimal(18, 3)
 
   // Un índice parcial en la migración permite como máximo una variante predeterminada.
   favorite Boolean @default(false)
+  expiryBatches ExpiryBatch[] @relation("ExpiryBatch_variant_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, sku])
