@@ -26,7 +26,10 @@ export const variantSchema = z
   .strict();
 export const variantPatch = variantSchema
   .partial()
-  .extend({ archived: z.boolean().optional() })
+  .extend({
+    archived: z.boolean().optional(),
+    favorite: z.boolean().optional(),
+  })
   .refine((v) => Object.keys(v).length > 0);
 
 export type VariantInput = z.infer<typeof variantSchema>;
