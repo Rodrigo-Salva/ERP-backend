@@ -10,14 +10,27 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Response } from 'express';
+import { z } from 'zod';
 import { requestActor as actor } from '../../../common/domain/domain.service';
-import { InputPipe, PageInput, pageSchema } from '../../../common/domain/input';
+import {
+  InputPipe,
+  PageInput,
+  pageSchema,
+  uuid,
+} from '../../../common/domain/input';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
+import { ProductInsightsService } from '../services/product-insights.service';
 import { ReportExportService } from '../services/report-export.service';
 import { ReportsService } from '../services/reports.service';
 
+const insightsSchema = z
+  .object({
+    days: z.coerce.number().int().min(7).max(365).default(30),
+    branchId: uuid.optional(),
+  })
+  .strict();
 const XLSX_TYPE =
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 /** Nombre del archivo exportado, en español, según el reporte. */
@@ -38,7 +51,17 @@ export class ReportsController {
     private readonly reports: ReportsService,
     private readonly exports: ReportExportService,
     private readonly dashboards: DashboardService,
+    private readonly insights: ProductInsightsService,
   ) {}
+
+  @Get('product-insights')
+  productInsights(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
+  ) {
+    return this.insights.insights(actor(req, org), q.days, q.branchId);
+  }
 
   @Get('dashboard')
   dashboard(
