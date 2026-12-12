@@ -5,6 +5,12 @@ import { PrismaService } from '../src/database/prisma.service';
 const organizationTables = [
   'RecurringExpense',
   'ExpiryBatch',
+  'PriceChange',
+  'ProductImage',
+  'LayawayPayment',
+  'Layaway',
+  'ComboItem',
+  'Combo',
   'Quote',
   'CustomerPayment',
   'SupplierPayment',

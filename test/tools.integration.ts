@@ -932,4 +932,429 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       expectedTotal: '35.00',
     }).expect(201);
   });
+
+  it('guarda cada cambio de precio y costo y muestra lo que costó cada compra', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('HIST')],
+    }).expect(201);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'HIST' },
+    });
+    await patch(`products/${variant.productId}`, {
+      price: '12.00',
+      cost: '7.00',
+    }).expect(200);
+    await patch(`products/${variant.productId}/variants/${variant.id}`, {
+      price: '13.00',
+    }).expect(200);
+    // Guardar el mismo valor no deja rastro.
+    await patch(`products/${variant.productId}/variants/${variant.id}`, {
+      price: '13.00',
+    }).expect(200);
+    const supplier = await prisma.supplier.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const order = (
+      await post('purchase-orders', {
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        lines: [{ variantId: variant.id, quantity: '2', unitCost: '8.00' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`purchase-orders/${order.id}/send`, {}).expect(201);
+    await post(`purchase-orders/${order.id}/receipts`, {
+      lines: [{ lineId: order.lines[0].id, quantity: '2', unitCost: '8.00' }],
+    }).expect(201);
+    const history = (
+      await get(`variants/${variant.id}/price-history`).expect(200)
+    ).body as Body;
+    expect(
+      (history.changes as Body[])
+        .map((c) => [c.field, c.before, c.after])
+        .sort(),
+    ).toEqual([
+      ['cost', '6', '7'],
+      ['price', '10', '12'],
+      ['price', '12', '13'],
+    ]);
+    expect(history.purchases).toEqual([
+      expect.objectContaining({
+        quantity: '2',
+        unitCost: '8',
+        supplierName: supplier.name,
+      }),
+    ]);
+  });
+
+  it('cierra la caja con el desglose de billetes y monedas', async () => {
+    const branch = await prisma.branch.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const register = (
+      await post('cash-registers', {
+        branchId: branch.id,
+        name: 'Caja 2',
+      }).expect(201)
+    ).body as Body;
+    const session = (
+      await post('cash-sessions', {
+        cashRegisterId: register.id,
+        opening: '10.00',
+      }).expect(201)
+    ).body as Body;
+    const close = (body: Body) =>
+      post(`cash-sessions/${session.id}/close`, body);
+    // 2 × 20 + 3 × 0.5 = 41.50, no 40.
+    await close({
+      counted: '40.00',
+      denominations: { '20': 2, '0.5': 3 },
+    }).expect(400);
+    const closed = (
+      await close({
+        counted: '41.50',
+        denominations: { '20': 2, '0.5': 3, '100': 0 },
+      }).expect(201)
+    ).body as Body;
+    expect(closed.difference).toBe('31.5');
+    const saved = await prisma.cashSession.findUniqueOrThrow({
+      where: { id: session.id as string },
+    });
+    expect(saved.countBreakdown).toEqual({ '20': 2, '0.5': 3 });
+  });
+
+  it('clasifica los productos A/B/C y agrupa las ventas por hora y día', async () => {
+    const insights = (await get('sales-insights?days=30').expect(200))
+      .body as Body;
+    // Lo vendido en las pruebas anteriores aparece repartido en alguna hora y día.
+    expect((insights.hours as Body[]).length).toBeGreaterThan(0);
+    const sales = (insights.hours as Body[]).reduce(
+      (sum: number, h) => sum + (h.sales as number),
+      0,
+    );
+    expect(
+      (insights.weekdays as Body[]).reduce(
+        (sum: number, d) => sum + (d.sales as number),
+        0,
+      ),
+    ).toBe(sales);
+    const products = insights.products as Body[];
+    expect(products[0]).toMatchObject({ class: 'A' });
+    // El ingreso va de mayor a menor y las partes suman 100 %.
+    const shares = products.map((p) => Number(p.share));
+    expect([...shares].sort((a, b) => b - a)).toEqual(shares);
+    expect(
+      Math.round(shares.reduce((sum, share) => sum + share, 0)),
+    ).toBeGreaterThanOrEqual(99);
+    const classes = insights.classes as Body;
+    expect(
+      (classes.A.products as number) +
+        (classes.B.products as number) +
+        (classes.C.products as number),
+    ).toBe(products.length);
+  });
+
+  it('guarda la foto de un producto y la sirve con su tipo', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('FOTO')],
+    }).expect(201);
+    const product = await prisma.product.findFirstOrThrow({
+      where: { organizationId: org, variants: { some: { sku: 'FOTO' } } },
+    });
+    await get(`products/${product.id}/image`).expect(404);
+    // Un GIF de 1×1 basta: el servidor no interpreta la imagen.
+    const data = Buffer.alloc(200, 7).toString('base64');
+    await post(`products/${product.id}/image`, {
+      contentType: 'image/gif',
+      data,
+    }).expect(400);
+    await post(`products/${product.id}/image`, {
+      contentType: 'image/jpeg',
+      data: 'x'.repeat(100_001),
+    }).expect(400);
+    const saved = (
+      await post(`products/${product.id}/image`, {
+        contentType: 'image/jpeg',
+        data,
+      }).expect(201)
+    ).body as Body;
+    expect(saved.imageUpdatedAt).toEqual(expect.any(String));
+    const image = await get(`products/${product.id}/image`).expect(200);
+    expect(image.headers['content-type']).toContain('image/jpeg');
+    expect((image.body as Buffer).length).toBe(200);
+    // La lista dice que hay foto, sin cargarla.
+    const listed = (await get('products?q=FOTO').expect(200)).body
+      .items as Body[];
+    expect(listed[0]!.imageUpdatedAt).toEqual(expect.any(String));
+    await post(`products/${product.id}/image/remove`, {}).expect(201);
+    await get(`products/${product.id}/image`).expect(404);
+  });
+
+  it('descuenta un combo de artículos distintos al vender y al cotizar', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [
+        row('COLA', { price: '3.00', initialStock: '10' }),
+        row('GALL', { price: '2.00', initialStock: '10' }),
+      ],
+    }).expect(201);
+    const [cola, gall] = await Promise.all(
+      ['COLA', 'GALL'].map((sku) =>
+        prisma.productVariant.findFirstOrThrow({
+          where: { organizationId: org, sku },
+        }),
+      ),
+    );
+    await post('combos', {
+      name: 'Gaseosa + galleta',
+      price: '4.00',
+      items: [{ variantId: cola!.id, quantity: '1' }],
+    }).expect(400); // un combo necesita al menos dos artículos
+    const combo = (
+      await post('combos', {
+        name: 'Gaseosa + galleta',
+        price: '4.00',
+        items: [
+          { variantId: cola!.id, quantity: '1' },
+          { variantId: gall!.id, quantity: '1' },
+        ],
+      }).expect(201)
+    ).body as Body;
+    expect((await get('combos').expect(200)).body).toHaveLength(1);
+    const { session, cash } = await till();
+    const lines = [
+      { variantId: cola!.id, quantity: '2' },
+      { variantId: gall!.id, quantity: '3' },
+    ];
+    // Lista 2×3 + 3×2 = 12; hay 2 combos completos (ahorran 1 c/u) y sobra 1 galleta.
+    const sale = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines,
+      }).expect(201)
+    ).body as Body;
+    expect(sale).toMatchObject({ gross: '12', discount: '2', total: '10' });
+    await post(`sales/${sale.id}/confirm`, {
+      payments: [{ methodId: cash, amount: '10.00' }],
+      expectedTotal: '10.00',
+    }).expect(201);
+    const quote = (
+      await post('quotes', { warehouseId: warehouse, lines }).expect(201)
+    ).body as Body;
+    expect(quote.total).toBe('10');
+    // Archivado, deja de aplicarse.
+    await post(`combos/${combo.id}/archive`, {}).expect(201);
+    const plain = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines,
+      }).expect(201)
+    ).body as Body;
+    expect(plain.total).toBe('12');
+  });
+
+  it('acumula puntos por lo que compra el cliente y los canjea en otra venta', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('PTS', { price: '10.00', initialStock: '30' })],
+    }).expect(201);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PTS' },
+    });
+    const customer = (
+      await post('customers', { name: 'Cliente Puntos', consent: true }).expect(
+        201,
+      )
+    ).body as Body;
+    const { session, cash } = await till();
+    const buy = async (quantity: string, extra: Body = {}) => {
+      const sale = (
+        await post('sales', {
+          warehouseId: warehouse,
+          cashSessionId: session,
+          customerId: customer.id,
+          lines: [{ variantId: variant.id, quantity }],
+        }).expect(201)
+      ).body as Body;
+      return post(`sales/${sale.id}/confirm`, {
+        payments: [{ methodId: cash, amount: extra.cash ?? '100.00' }],
+        ...(extra.rewards ? { rewards: extra.rewards } : {}),
+      });
+    };
+    const profile = async () =>
+      (await get(`customers/${customer.id}/profile`).expect(200)).body as Body;
+
+    // Apagado: no hay puntos.
+    await buy('2').then((r) => expect(r.status).toBe(201)); // 20.00
+    expect((await profile()).rewards.balance).toBe('0');
+    await patch('settings', { loyaltyRate: '5' }).expect(200);
+    // 5 % de 20.00 ya comprado = 1.00.
+    let current = await profile();
+    expect(current).toMatchObject({ visits: 1, spent: '20' });
+    expect(current.rewards.balance).toBe('1');
+    expect(current.topProducts[0]).toMatchObject({ quantity: '2' });
+
+    // No se puede usar más de lo que hay, ni sin cliente, ni como método de pago común.
+    expect((await buy('1', { rewards: '1.50' })).status).toBe(409);
+    const method = await prisma.paymentMethod.findFirst({
+      where: { organizationId: org, code: 'REWARDS' },
+    });
+    expect(method).toBeNull();
+    // Usa 1.00 en una venta de 10.00: paga 9.00 en efectivo.
+    const used = await buy('1', { rewards: '1.00', cash: '9.00' });
+    expect(used.status).toBe(201);
+    expect(used.body.payments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ methodName: 'Puntos', amount: '1' }),
+      ]),
+    );
+    // Tenía 1.00; gastó 1.00 y la compra de 10.00 suma 0.50 → quedan 0.50.
+    current = await profile();
+    expect(current.rewards).toMatchObject({ redeemed: '1', balance: '0.5' });
+    const rewardsMethod = await prisma.paymentMethod.findFirstOrThrow({
+      where: { organizationId: org, code: 'REWARDS' },
+    });
+    const sale = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines: [{ variantId: variant.id, quantity: '1' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`sales/${sale.id}/confirm`, {
+      payments: [{ methodId: rewardsMethod.id, amount: '10.00' }],
+    }).expect(400);
+  });
+
+  it('aparta con adelanto, recibe otro abono y lo entrega cobrando solo el resto', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [row('SEP', { price: '50.00', initialStock: '5' })],
+    }).expect(201);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'SEP' },
+    });
+    const customer = (
+      await post('customers', {
+        name: 'Cliente Separado',
+        consent: true,
+      }).expect(201)
+    ).body as Body;
+    const other = (
+      await post('customers', { name: 'Otro Cliente', consent: true }).expect(
+        201,
+      )
+    ).body as Body;
+    const { session, cash } = await till();
+    const cashInTill = async () =>
+      (
+        await prisma.cashMovement.aggregate({
+          where: { cashSessionId: session },
+          _sum: { amount: true },
+        })
+      )._sum.amount!.toString();
+    const before = Number(await cashInTill());
+    const lines = [{ variantId: variant.id, quantity: '2' }]; // 100.00
+    const layaway = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        lines,
+        deposit: { methodId: cash, amount: '120.00' },
+      }).expect(400)
+    ).body; // más que el total
+    expect(layaway.message).toContain('supera');
+    const created = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        lines,
+        deposit: { methodId: cash, amount: '30.00' },
+      }).expect(201)
+    ).body as Body;
+    expect(Number(await cashInTill())).toBe(before + 30);
+    await post(`layaways/${created.id}/deposits`, {
+      methodId: cash,
+      amount: '20.00',
+      cashSessionId: session,
+    }).expect(201);
+    await post(`layaways/${created.id}/deposits`, {
+      methodId: cash,
+      amount: '60.00',
+      cashSessionId: session,
+    }).expect(409); // solo faltan 50
+    const open = (await get('layaways').expect(200)).body.items as Body[];
+    expect(open).toEqual([
+      expect.objectContaining({
+        customerName: 'Cliente Separado',
+        deposited: '50',
+        balance: '50',
+      }),
+    ]);
+
+    // Entrega a otro cliente: no. Al correcto: el adelanto cuenta como pago.
+    const draft = async (customerId: string) =>
+      (
+        await post('sales', {
+          warehouseId: warehouse,
+          cashSessionId: session,
+          customerId,
+          lines,
+        }).expect(201)
+      ).body as Body;
+    const wrong = await draft(other.id as string);
+    await post(`sales/${wrong.id}/confirm`, {
+      payments: [{ methodId: cash, amount: '50.00' }],
+      layawayId: created.id,
+    }).expect(400);
+    const sale = await draft(customer.id as string);
+    const delivered = await post(`sales/${sale.id}/confirm`, {
+      payments: [{ methodId: cash, amount: '50.00' }],
+      layawayId: created.id,
+    }).expect(201);
+    expect(delivered.body.payments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ methodName: 'Adelanto', amount: '50' }),
+      ]),
+    );
+    // Entraron 30 + 20 de adelantos y 50 de la entrega: 100 en total, sin doble cobro.
+    expect(Number(await cashInTill())).toBe(before + 100);
+    await post(`sales/${sale.id}/confirm`, {
+      payments: [{ methodId: cash, amount: '50.00' }],
+      layawayId: created.id,
+    }).expect(409);
+    expect((await get('layaways').expect(200)).body.items).toHaveLength(0);
+
+    // Cancelar devuelve el adelanto y saca el dinero de la caja.
+    const second = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        lines,
+        deposit: { methodId: cash, amount: '40.00' },
+      }).expect(201)
+    ).body as Body;
+    await post(`layaways/${second.id}/cancel`, {}).expect(400); // falta cómo devolver
+    await post(`layaways/${second.id}/cancel`, {
+      methodId: cash,
+      cashSessionId: session,
+    }).expect(201);
+    expect(Number(await cashInTill())).toBe(before + 100);
+    expect(
+      (await get('layaways?status=CANCELLED').expect(200)).body.items,
+    ).toHaveLength(1);
+  });
+
+  it('mantiene apagados los respaldos de la pantalla salvo que se activen', async () => {
+    const status = (await get('backups').expect(200)).body as Body;
+    expect(status).toEqual({ enabled: false, items: [] });
+    await post('backups', {}).expect(403);
+    await get('backups/file/../../.env').expect(404);
+  });
 });
