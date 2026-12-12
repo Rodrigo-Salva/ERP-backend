@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { recordPriceChanges } from './price-history';
 import { PrismaService } from '../../../database/prisma.service';
 import { Prisma } from '../../../generated/prisma/client';
 import { OrganizationAccessService } from '../../organizations/services/organization-access.service';
@@ -55,6 +56,7 @@ export class ProductsService {
       price: variant.price.toFixed(4),
       ...(includeCost ? { cost: variant.cost.toFixed(4) } : {}),
       lowStockThreshold: product.lowStockThreshold.toFixed(3),
+      imageUpdatedAt: product.imageUpdatedAt,
       archivedAt: product.archivedAt,
       createdAt: product.createdAt,
       updatedAt: product.updatedAt,
@@ -215,6 +217,13 @@ export class ProductsService {
         dto.price !== undefined ||
         dto.cost !== undefined
       ) {
+        const previous = await tx.productVariant.findFirst({
+          where: {
+            organizationId: ctx.organizationId,
+            productId: id,
+            isDefault: true,
+          },
+        });
         const changed = await tx.productVariant.updateMany({
           where: {
             organizationId: ctx.organizationId,
@@ -232,10 +241,25 @@ export class ProductsService {
               dto.cost !== undefined ? new Prisma.Decimal(dto.cost) : undefined,
           },
         });
-        if (changed.count !== 1)
+        if (changed.count !== 1 || !previous)
           throw new ConflictException(
             'No se encontró la variante predeterminada del producto',
           );
+        await recordPriceChanges(
+          tx,
+          ctx.organizationId,
+          ctx.userId,
+          previous.id,
+          previous,
+          {
+            price:
+              dto.price !== undefined
+                ? new Prisma.Decimal(dto.price)
+                : undefined,
+            cost:
+              dto.cost !== undefined ? new Prisma.Decimal(dto.cost) : undefined,
+          },
+        );
       }
       const result = this.serialize(
         await this.product(tx, ctx.organizationId, id),
