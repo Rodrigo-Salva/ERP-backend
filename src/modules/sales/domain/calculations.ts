@@ -26,9 +26,15 @@ export function lineTotals(
   included: boolean,
   precision: number,
   promo?: Promo | null,
+  /** Descuento fijo que le toca a esta línea por un combo. */
+  combo?: Prisma.Decimal,
 ) {
   const gross = round(price.mul(quantity), precision);
-  const saved = round(promoSavings(price, quantity, promo), precision);
+  // Los combos y las promociones no se acumulan por encima del precio de lista.
+  const saved = Prisma.Decimal.min(
+    gross,
+    round(promoSavings(price, quantity, promo), precision).plus(combo ?? 0),
+  );
   // El descuento manual se aplica sobre lo que queda después de la promoción.
   const discount = saved.plus(
     round(gross.minus(saved).mul(discountRate).div(100), precision),

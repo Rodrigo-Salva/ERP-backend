@@ -3,6 +3,7 @@ import {
   lineTotals,
   returnPart,
 } from '../src/modules/sales/domain/calculations';
+import { comboDiscounts } from '../src/modules/sales/domain/combos';
 import { dayBounds, dayRange } from '../src/common/domain/time';
 import { csv } from '../src/modules/reports/exports/csv';
 
@@ -178,5 +179,64 @@ describe('promoción por cantidad', () => {
     expect(
       show(lineTotals(D('3'), D('3'), D('0'), D('0'), false, 2, promo)).total,
     ).toBe('9');
+  });
+});
+
+describe('combos', () => {
+  const line = (variantId: string, price: string, quantity: string) => ({
+    variantId,
+    factor: D('1'),
+    price: D(price),
+    quantity: D(quantity),
+  });
+  const combo = {
+    price: D('4'),
+    items: [
+      { variantId: 'a', quantity: D('1') },
+      { variantId: 'b', quantity: D('1') },
+    ],
+  };
+  const cuts = (lines: ReturnType<typeof line>[]) =>
+    comboDiscounts(lines, [combo], 2).map((d) => d.toString());
+
+  it('reparte el ahorro de cada combo completo entre sus líneas', () => {
+    // Lista 2.50 + 2.50 = 5.00, el combo cuesta 4.00: ahorra 1.00 por combo.
+    expect(cuts([line('a', '2.5', '1'), line('b', '2.5', '1')])).toEqual([
+      '0.5',
+      '0.5',
+    ]);
+    expect(cuts([line('a', '2.5', '3'), line('b', '2.5', '2')])).toEqual([
+      '1',
+      '1',
+    ]);
+  });
+
+  it('no aplica si falta un artículo ni cuando no abarata', () => {
+    expect(cuts([line('a', '2.5', '1')])).toEqual(['0']);
+    expect(cuts([line('a', '1', '1'), line('b', '1', '1')])).toEqual([
+      '0',
+      '0',
+    ]);
+  });
+
+  it('absorbe el redondeo en la última línea para que la suma sea exacta', () => {
+    const three = {
+      price: D('10'),
+      items: ['a', 'b', 'c'].map((variantId) => ({
+        variantId,
+        quantity: D('1'),
+      })),
+    };
+    const result = comboDiscounts(
+      [line('a', '5', '1'), line('b', '5', '1'), line('c', '5', '1')],
+      [three],
+      2,
+    );
+    expect(result.reduce((sum, d) => sum.plus(d), D('0')).toString()).toBe('5');
+  });
+
+  it('ignora cajas y paquetes', () => {
+    const pack = { ...line('a', '2.5', '1'), factor: D('6') };
+    expect(cuts([pack, line('b', '2.5', '1')])).toEqual(['0', '0']);
   });
 });
