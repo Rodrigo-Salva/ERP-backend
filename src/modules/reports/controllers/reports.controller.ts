@@ -22,6 +22,7 @@ import { AuthenticatedRequest } from '../../../common/auth/authenticated-request
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
 import { ProductInsightsService } from '../services/product-insights.service';
+import { SalesInsightsService } from '../services/sales-insights.service';
 import { ReportExportService } from '../services/report-export.service';
 import { ReportsService } from '../services/reports.service';
 
@@ -52,7 +53,17 @@ export class ReportsController {
     private readonly exports: ReportExportService,
     private readonly dashboards: DashboardService,
     private readonly insights: ProductInsightsService,
+    private readonly salesInsights: SalesInsightsService,
   ) {}
+
+  @Get('sales-insights')
+  salesPatterns(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
+  ) {
+    return this.salesInsights.insights(actor(req, org), q.days, q.branchId);
+  }
 
   @Get('product-insights')
   productInsights(

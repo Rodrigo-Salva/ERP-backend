@@ -4,6 +4,7 @@ import { ReportsController } from './controllers/reports.controller';
 import { AuditReportService } from './services/audit-report.service';
 import { CashReportService } from './services/cash-report.service';
 import { DashboardService } from './services/dashboard.service';
+import { SalesInsightsService } from './services/sales-insights.service';
 import { ProductInsightsService } from './services/product-insights.service';
 import { PurchasesReportService } from './services/purchases-report.service';
 import { ReportExportService } from './services/report-export.service';
@@ -26,6 +27,7 @@ import { StockReportService } from './services/stock-report.service';
     ReportsService,
     ReportExportService,
     ProductInsightsService,
+    SalesInsightsService,
   ],
 })
 export class ReportsModule {}
