@@ -23,6 +23,8 @@ export const settingsSchema = organizationSchema
     taxRate: rate.optional(),
     taxIncluded: z.boolean().optional(),
     discountLimit: rate.optional(),
+    /** % de lo que compra el cliente que le queda como saldo; 0 = apagado. */
+    loyaltyRate: rate.optional(),
     allowNegativeStock: z.boolean().optional(),
     receiptPrefix: code.refine((value) => value.length <= 12).optional(),
   })

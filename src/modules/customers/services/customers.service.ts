@@ -88,6 +88,58 @@ export class CustomersService {
     return { balance, creditLimit: customer.creditLimit, entries };
   }
 
+  /** Qué compra el cliente y cuánto saldo de puntos tiene. */
+  async profile(actor: Actor, id: string) {
+    await this.domain.authorize(this.domain.db, actor, 'sell');
+    await this.find(actor, id);
+    const { organizationId } = actor;
+    const where = {
+      organizationId,
+      customerId: id,
+      confirmedAt: { not: null },
+    };
+    const [sales, last, top, rewards] = await Promise.all([
+      this.domain.db.sale.aggregate({
+        where,
+        _count: true,
+        _sum: { total: true },
+        _min: { confirmedAt: true },
+        _max: { confirmedAt: true },
+      }),
+      this.domain.db.sale.findMany({
+        where,
+        orderBy: { confirmedAt: 'desc' },
+        take: 5,
+        select: { id: true, folio: true, confirmedAt: true, total: true },
+      }),
+      this.domain.db.saleLine.groupBy({
+        by: ['variantId', 'name'],
+        where: { sale: where },
+        _sum: { quantity: true },
+        orderBy: { _sum: { quantity: 'desc' } },
+        take: 5,
+      }),
+      this.domain.customerRewards(this.domain.db, organizationId, id),
+    ]);
+    const total = new Prisma.Decimal(sales._sum.total ?? 0);
+    return {
+      visits: sales._count,
+      spent: total,
+      averageTicket: sales._count
+        ? total.div(sales._count).toDecimalPlaces(4)
+        : new Prisma.Decimal(0),
+      firstPurchaseAt: sales._min.confirmedAt,
+      lastPurchaseAt: sales._max.confirmedAt,
+      recent: last,
+      topProducts: top.map((p) => ({
+        variantId: p.variantId,
+        name: p.name,
+        quantity: p._sum.quantity,
+      })),
+      rewards,
+    };
+  }
+
   async pay(
     actor: Actor,
     id: string,

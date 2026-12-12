@@ -53,6 +53,15 @@ export class CustomersController {
   ) {
     return this.customers.save(actor(req, org), body);
   }
+  @Get(':id/profile')
+  profile(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.customers.profile(actor(req, org), id);
+  }
+
   @Get(':id/account')
   account(
     @Req() req: AuthenticatedRequest,

@@ -373,6 +373,53 @@ export class DomainService {
       .minus(returned._sum.creditApplied ?? 0)
       .minus(paid._sum.amount ?? 0);
   }
+  /**
+   * Saldo a favor de un cliente: el porcentaje de la tienda sobre lo que compró (sin lo
+   * devuelto) menos lo que ya pagó con puntos. Se calcula con las ventas, sin libro aparte.
+   */
+  async customerRewards(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    customerId: string,
+  ) {
+    const org = await tx.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { loyaltyRate: true, moneyPrecision: true },
+    });
+    const [sold, returned, used] = await Promise.all([
+      tx.sale.aggregate({
+        where: { organizationId, customerId, confirmedAt: { not: null } },
+        _sum: { total: true },
+      }),
+      tx.saleReturn.aggregate({
+        where: { organizationId, sale: { customerId } },
+        _sum: { total: true },
+      }),
+      tx.payment.aggregate({
+        where: {
+          organizationId,
+          method: { code: 'REWARDS' },
+          // Una venta anulada devolvió todo, también lo pagado con puntos.
+          sale: { customerId, status: { not: 'CANCELLED' } },
+        },
+        _sum: { amount: true },
+      }),
+    ]);
+    const spent = new Prisma.Decimal(sold._sum.total ?? 0).minus(
+      returned._sum.total ?? 0,
+    );
+    const earned = spent
+      .mul(org.loyaltyRate)
+      .div(100)
+      .toDecimalPlaces(org.moneyPrecision, Prisma.Decimal.ROUND_DOWN);
+    const redeemed = new Prisma.Decimal(used._sum.amount ?? 0);
+    return {
+      rate: org.loyaltyRate,
+      earned,
+      redeemed,
+      balance: Prisma.Decimal.max(earned.minus(redeemed), 0),
+    };
+  }
   quantity(value: string, precision: number): Prisma.Decimal {
     const quantity = new Prisma.Decimal(value);
     if (quantity.lte(0) || quantity.decimalPlaces() > precision)
