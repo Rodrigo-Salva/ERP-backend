@@ -7,6 +7,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { PageInput, paging } from '../../../common/domain/input';
+import { recordPriceChanges } from './price-history';
 import {
   PresentationInput,
   PresentationPatch,
@@ -52,7 +53,7 @@ export class VariantsService {
           : {}),
       },
       include: {
-        product: { select: { name: true, unitId: true } },
+        product: { select: { name: true, unitId: true, imageUpdatedAt: true } },
         // La gestión del producto ve también las archivadas; vender, solo las activas.
         presentations: {
           where: productId ? {} : { archivedAt: null },
@@ -204,8 +205,10 @@ export class VariantsService {
           throw new BadRequestException(
             'La promoción necesita cantidad y precio',
           );
+        let before: Awaited<ReturnType<typeof tx.productVariant.findFirst>> =
+          null;
         if (id) {
-          const before = await tx.productVariant.findFirst({
+          before = await tx.productVariant.findFirst({
             where: { id, productId, organizationId: actor.organizationId },
           });
           if (!before) throw new NotFoundException('Variante no encontrada');
@@ -233,6 +236,15 @@ export class VariantsService {
                 ...(body as VariantInput),
               },
             });
+        if (before)
+          await recordPriceChanges(
+            tx,
+            actor.organizationId,
+            actor.userId,
+            before.id,
+            before,
+            result,
+          );
         await this.domain.audit(
           tx,
           actor,

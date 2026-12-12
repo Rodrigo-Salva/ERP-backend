@@ -18,6 +18,7 @@ import {
 } from '../../../common/domain/input';
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
+import { PriceHistoryService } from '../services/price-history.service';
 import { VariantsService } from '../services/variants.service';
 import {
   variantPatch,
@@ -34,7 +35,18 @@ import {
 @ApiBearerAuth()
 @Controller('organizations/:organizationId')
 export class VariantsController {
-  constructor(private readonly service: VariantsService) {}
+  constructor(
+    private readonly service: VariantsService,
+    private readonly history: PriceHistoryService,
+  ) {}
+  @Get('variants/:variantId/price-history')
+  priceHistory(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('variantId', ParseUUIDPipe) variantId: string,
+  ) {
+    return this.history.history(actor(req, org), variantId);
+  }
   @Get('variants')
   variants(
     @Req() req: AuthenticatedRequest,

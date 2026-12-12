@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { Prisma } from '../../../generated/prisma/client';
 import { BulkPriceInput } from '../dto/import.input';
+import { recordPriceChanges } from './price-history';
 
 /** Sube o baja los precios de toda la tienda o de una categoría, con vista previa. */
 @Injectable()
@@ -61,6 +62,14 @@ export class BulkPriceService {
         };
         if (body.preview) return result;
         for (const variant of variants) {
+          await recordPriceChanges(
+            tx,
+            organizationId,
+            actor.userId,
+            variant.id,
+            variant,
+            { price: next(variant.price) },
+          );
           await tx.productVariant.update({
             where: { id: variant.id },
             data: {
