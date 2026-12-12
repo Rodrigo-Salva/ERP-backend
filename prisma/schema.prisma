@@ -88,6 +88,7 @@ model Customer {
   creditLimit    Decimal?          @db.Decimal(18, 4)
   payments       CustomerPayment[] @relation("CustomerPayment_customer_fkey")
   quotes         Quote[]           @relation("Quote_customer_fkey")
+  layaways       Layaway[]         @relation("Layaway_customer_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, name])
@@ -157,6 +158,82 @@ model CustomerPayment {
   @@index([organizationId, customerId, createdAt])
 }
 
+model ProductImage {
+  organizationId String  @db.Uuid
+  productId      String  @db.Uuid
+  contentType    String  @db.VarChar(30)
+  data           Bytes
+  product        Product @relation("ProductImage_product_fkey", fields: [organizationId, productId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ProductImage_product_fkey")
+
+  @@id([organizationId, productId])
+}
+
+model Combo {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String       @db.VarChar(120)
+  price          Decimal      @db.Decimal(18, 4)
+  archivedAt     DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  organization   Organization @relation("Combo_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Combo_organizationId_fkey")
+  items          ComboItem[]  @relation("ComboItem_combo_fkey")
+
+  @@unique([organizationId, id])
+}
+
+model ComboItem {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  comboId        String         @db.Uuid
+  variantId      String         @db.Uuid
+  quantity       Decimal        @db.Decimal(18, 3)
+  combo          Combo          @relation("ComboItem_combo_fkey", fields: [organizationId, comboId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ComboItem_combo_fkey")
+  variant        ProductVariant @relation("ComboItem_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ComboItem_variant_fkey")
+
+  @@unique([comboId, variantId])
+}
+
+model Layaway {
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @db.Uuid
+  branchId       String            @db.Uuid
+  warehouseId    String            @db.Uuid
+  customerId     String            @db.Uuid
+  actorId        String            @db.Uuid
+  status         String            @default("OPEN") @db.VarChar(12)
+  note           String?           @db.VarChar(300)
+  dueDate        DateTime?         @db.Date
+  lines          Json
+  total          Decimal           @db.Decimal(18, 4)
+  saleId         String?           @db.Uuid
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+  branch         Branch            @relation("Layaway_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_branch_fkey")
+  customer       Customer          @relation("Layaway_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_customer_fkey")
+  actor          User              @relation("Layaway_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_actorId_fkey")
+  payments       LayawayPayment[]  @relation("LayawayPayment_layaway_fkey")
+
+  @@unique([organizationId, id])
+  @@index([organizationId, branchId, status])
+}
+
+model LayawayPayment {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  layawayId      String         @db.Uuid
+  cashSessionId  String?        @db.Uuid
+  methodId       String         @db.Uuid
+  methodName     String         @db.VarChar(80)
+  actorId        String         @db.Uuid
+  amount         Decimal        @db.Decimal(18, 4)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  layaway        Layaway        @relation("LayawayPayment_layaway_fkey", fields: [organizationId, layawayId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_layaway_fkey")
+  method         PaymentMethod  @relation("LayawayPayment_method_fkey", fields: [organizationId, methodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_method_fkey")
+  actor          User           @relation("LayawayPayment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_actorId_fkey")
+
+  @@index([organizationId, layawayId])
+}
+
 model ExpiryBatch {
   id             String         @id @default(uuid()) @db.Uuid
   organizationId String         @db.Uuid
@@ -171,6 +248,21 @@ model ExpiryBatch {
   variant        ProductVariant @relation("ExpiryBatch_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ExpiryBatch_variant_fkey")
 
   @@index([organizationId, warehouseId, variantId])
+}
+
+model PriceChange {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  variantId      String         @db.Uuid
+  actorId        String         @db.Uuid
+  field          String         @db.VarChar(10)
+  before         Decimal        @db.Decimal(18, 4)
+  after          Decimal        @db.Decimal(18, 4)
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
+  variant        ProductVariant @relation("PriceChange_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PriceChange_variant_fkey")
+  actor          User           @relation("PriceChange_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PriceChange_actorId_fkey")
+
+  @@index([organizationId, variantId, createdAt])
 }
 
 model InventoryBalance {
@@ -300,6 +392,7 @@ model PaymentMethod {
   payment_method    Payment[]         @relation("Payment_method_fkey")
   saleReturn_method SaleReturn[]      @relation("SaleReturn_method_fkey")
   customerPayments  CustomerPayment[] @relation("CustomerPayment_method_fkey")
+  layawayPayments   LayawayPayment[]  @relation("LayawayPayment_method_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, code])
@@ -343,6 +436,7 @@ model CashSession {
   difference           Decimal?          @db.Decimal(18, 4)
   closedBy             String?           @db.Uuid
   closedAt             DateTime?         @db.Timestamptz(3)
+  countBreakdown       Json?
   createdAt            DateTime          @default(now()) @db.Timestamptz(3)
   register             CashRegister      @relation("CashSession_register_fkey", fields: [organizationId, cashRegisterId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "CashSession_register_fkey")
   branch               Branch            @relation("CashSession_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "CashSession_branch_fkey")
@@ -506,10 +600,12 @@ model DocumentCounter {
 }
 
 model Organization {
+  combos Combo[] @relation("Combo_organizationId_fkey")
   moneyPrecision                 Int                 @default(2)
   taxRate                        Decimal             @default(0) @db.Decimal(7, 4)
   taxIncluded                    Boolean             @default(false)
   discountLimit                  Decimal             @default(0) @db.Decimal(7, 4)
+  loyaltyRate                    Decimal             @default(0) @db.Decimal(5, 2)
   allowNegativeStock             Boolean             @default(false)
   receiptPrefix                  String              @default("V") @db.VarChar(12)
   id                             String              @id @default(uuid()) @db.Uuid
@@ -536,6 +632,7 @@ model Organization {
 }
 
 model Branch {
+  layaways Layaway[] @relation("Layaway_branch_fkey")
   id                                 String             @id @default(uuid()) @db.Uuid
   organizationId                     String             @db.Uuid
   name                               String             @db.VarChar(160)
@@ -607,6 +704,9 @@ enum Role {
 }
 
 model User {
+  layaways Layaway[] @relation("Layaway_actorId_fkey")
+  layawayPayments LayawayPayment[] @relation("LayawayPayment_actorId_fkey")
+  priceChanges PriceChange[] @relation("PriceChange_actorId_fkey")
   id                      String              @id @default(uuid()) @db.Uuid
   email                   String              @unique @db.VarChar(254)
   name                    String              @db.VarChar(120)
@@ -718,6 +818,8 @@ model Product {
   categoryId        String?          @db.Uuid
   unitId            String           @db.Uuid
   lowStockThreshold Decimal          @default(0) @db.Decimal(18, 3)
+  imageUpdatedAt    DateTime?        @db.Timestamptz(3)
+  image             ProductImage?    @relation("ProductImage_product_fkey")
   createdAt         DateTime         @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime         @updatedAt @db.Timestamptz(3)
   archivedAt        DateTime?        @db.Timestamptz(3)
@@ -759,6 +861,8 @@ model ProductVariant {
   // Un índice parcial en la migración permite como máximo una variante predeterminada.
   favorite Boolean @default(false)
   expiryBatches ExpiryBatch[] @relation("ExpiryBatch_variant_fkey")
+  priceChanges PriceChange[] @relation("PriceChange_variant_fkey")
+  comboItems ComboItem[] @relation("ComboItem_variant_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, sku])
