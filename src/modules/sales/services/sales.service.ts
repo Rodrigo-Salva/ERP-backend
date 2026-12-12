@@ -14,8 +14,10 @@ import {
 } from '../../../generated/prisma/client';
 import { InventoryService } from '../../inventory/services/inventory.service';
 import { CashService } from '../../cash/services/cash.service';
+import { comboDiscounts } from '../domain/combos';
 import { lineTotals } from '../domain/calculations';
 import { ConfirmInput, SaleInput } from '../dto/sales.input';
+import { CombosService } from './combos.service';
 import { includeSale, SaleDocumentsService } from './sale-documents.service';
 const escapeHtml = (text: unknown) =>
   toText(text).replace(
@@ -63,6 +65,7 @@ export class SalesService {
     private readonly inventory: InventoryService,
     private readonly cash: CashService,
     private readonly documents: SaleDocumentsService,
+    private readonly combos: CombosService,
   ) {}
   private checkDiscount(
     member: Membership,
@@ -109,7 +112,7 @@ export class SalesService {
         .size !== input.length
     )
       throw new BadRequestException('Artículo duplicado');
-    const lines = [];
+    const drafts = [];
     for (const line of input) {
       const variant = await this.domain.variant(
         tx,
@@ -136,7 +139,7 @@ export class SalesService {
       const price = presentation?.price ?? unitPrice(variant, quantity);
       const discountRate = new Prisma.Decimal(line.discountRate);
       this.checkDiscount(member, discountRate, settings.discountLimit);
-      lines.push({
+      drafts.push({
         organizationId: actor.organizationId,
         variantId: variant.id,
         sku: variant.sku,
@@ -145,19 +148,28 @@ export class SalesService {
         quantity,
         price,
         discountRate,
-        ...lineTotals(
-          price,
-          quantity,
-          discountRate,
-          settings.taxRate,
-          settings.taxIncluded,
-          settings.moneyPrecision,
-          // La promoción es de la unidad suelta, no de cajas ni paquetes.
-          presentation ? null : promoOf(variant),
-        ),
+        // La promoción es de la unidad suelta, no de cajas ni paquetes.
+        promo: presentation ? null : promoOf(variant),
       });
     }
-    return lines;
+    const combos = comboDiscounts(
+      drafts,
+      await this.combos.active(tx, actor.organizationId),
+      settings.moneyPrecision,
+    );
+    return drafts.map(({ promo, ...line }, index) => ({
+      ...line,
+      ...lineTotals(
+        line.price,
+        line.quantity,
+        line.discountRate,
+        settings.taxRate,
+        settings.taxIncluded,
+        settings.moneyPrecision,
+        promo,
+        combos[index],
+      ),
+    }));
   }
   create(actor: Actor, body: SaleInput) {
     return this.domain.run(
@@ -244,6 +256,12 @@ export class SalesService {
           where: { id: sale.branchId },
         });
         const totals = [];
+        // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
+        const current: Array<{
+          variant: Awaited<ReturnType<DomainService['variant']>>;
+          presentation: Prisma.ProductPresentationGetPayload<object> | null;
+          price: Prisma.Decimal;
+        }> = [];
         for (const line of sale.lines) {
           const variant = await this.domain.variant(
             tx,
@@ -265,8 +283,24 @@ export class SalesService {
             throw new ConflictException(
               'La presentación ya no está disponible',
             );
-          const price =
-            presentation?.price ?? unitPrice(variant, line.quantity);
+          current.push({
+            variant,
+            presentation,
+            price: presentation?.price ?? unitPrice(variant, line.quantity),
+          });
+        }
+        const comboCuts = comboDiscounts(
+          sale.lines.map((line, index) => ({
+            variantId: line.variantId,
+            factor: line.factor,
+            quantity: line.quantity,
+            price: current[index]!.price,
+          })),
+          await this.combos.active(tx, actor.organizationId),
+          settings.moneyPrecision,
+        );
+        for (const [index, line] of sale.lines.entries()) {
+          const { variant, presentation, price } = current[index]!;
           const calculated = lineTotals(
             price,
             line.quantity,
@@ -275,6 +309,7 @@ export class SalesService {
             settings.taxIncluded,
             settings.moneyPrecision,
             presentation ? null : promoOf(variant),
+            comboCuts[index],
           );
           totals.push(calculated);
           const moved = await this.inventory.move(
@@ -326,6 +361,11 @@ export class SalesService {
           });
           if (!method)
             throw new NotFoundException('Método de pago no encontrado');
+          // Los puntos solo se usan con `rewards`, que revisa el saldo del cliente.
+          if (['REWARDS', 'DEPOSIT'].includes(method.code))
+            throw new BadRequestException(
+              'Los puntos y los adelantos se aplican con su propio campo',
+            );
           const amount = this.domain.money(
             payment.amount,
             settings.moneyPrecision,
@@ -341,6 +381,117 @@ export class SalesService {
               isCash: method.isCash,
               amount,
             },
+          });
+        }
+        if (body.rewards && new Prisma.Decimal(body.rewards).gt(0)) {
+          if (!sale.customerId)
+            throw new BadRequestException(
+              'Para usar puntos, la venta necesita un cliente',
+            );
+          const redeem = this.domain.money(
+            body.rewards,
+            settings.moneyPrecision,
+          );
+          const { balance } = await this.domain.customerRewards(
+            tx,
+            actor.organizationId,
+            sale.customerId,
+          );
+          if (redeem.gt(balance))
+            throw new ConflictException(
+              `El cliente solo tiene ${balance.toString()} en puntos`,
+            );
+          if (redeem.gt(sum.total))
+            throw new BadRequestException(
+              'Los puntos superan el total de la venta',
+            );
+          // El método de puntos se crea la primera vez que se usa.
+          const method = await tx.paymentMethod.upsert({
+            where: {
+              organizationId_code: {
+                organizationId: actor.organizationId,
+                code: 'REWARDS',
+              },
+            },
+            create: {
+              organizationId: actor.organizationId,
+              code: 'REWARDS',
+              name: 'Puntos',
+              isCash: false,
+            },
+            update: {},
+          });
+          await tx.payment.create({
+            data: {
+              organizationId: actor.organizationId,
+              saleId: id,
+              methodId: method.id,
+              methodName: method.name,
+              isCash: false,
+              amount: redeem,
+            },
+          });
+          tendered = tendered.plus(redeem);
+        }
+        if (body.layawayId) {
+          const layaway = await tx.layaway.findFirst({
+            where: { id: body.layawayId, organizationId: actor.organizationId },
+          });
+          if (!layaway || layaway.status !== 'OPEN')
+            throw new ConflictException(
+              'El separado ya fue entregado o cancelado',
+            );
+          if (layaway.customerId !== sale.customerId)
+            throw new BadRequestException(
+              'La venta debe ser del mismo cliente del separado',
+            );
+          const advance = new Prisma.Decimal(
+            (
+              await tx.layawayPayment.aggregate({
+                where: {
+                  organizationId: actor.organizationId,
+                  layawayId: layaway.id,
+                },
+                _sum: { amount: true },
+              })
+            )._sum.amount ?? 0,
+          );
+          if (advance.gt(sum.total))
+            throw new ConflictException(
+              'El adelanto es mayor que el total actual de la venta',
+            );
+          if (advance.gt(0)) {
+            // El adelanto ya entró a la caja cuando se recibió: aquí no la vuelve a tocar.
+            const method = await tx.paymentMethod.upsert({
+              where: {
+                organizationId_code: {
+                  organizationId: actor.organizationId,
+                  code: 'DEPOSIT',
+                },
+              },
+              create: {
+                organizationId: actor.organizationId,
+                code: 'DEPOSIT',
+                name: 'Adelanto',
+                isCash: false,
+              },
+              update: {},
+            });
+            await tx.payment.create({
+              data: {
+                organizationId: actor.organizationId,
+                saleId: id,
+                methodId: method.id,
+                methodName: method.name,
+                isCash: false,
+                amount: advance,
+              },
+            });
+            tendered = tendered.plus(advance);
+          }
+          await tx.layaway.update({
+            where: { id: layaway.id },
+            data: { status: 'DELIVERED', saleId: id },
           });
         }
         let change = tendered.minus(sum.total);

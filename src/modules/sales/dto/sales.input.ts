@@ -35,6 +35,10 @@ export const confirmSchema = z
     payments: z.array(z.object({ methodId: uuid, amount }).strict()).max(10),
     /** Lo que no cubran los pagos queda como deuda del cliente de la venta. */
     credit: z.boolean().optional(),
+    /** Cuánto del saldo de puntos del cliente se usa en esta venta. */
+    rewards: amount.optional(),
+    /** Separado que se entrega con esta venta: su adelanto cuenta como pago. */
+    layawayId: uuid.optional(),
     /** Total mostrado al cobrar; si el calculado difiere, no se confirma. */
     expectedTotal: amount.optional(),
   })
