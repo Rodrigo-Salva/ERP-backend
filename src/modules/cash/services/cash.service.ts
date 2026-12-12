@@ -161,9 +161,26 @@ export class CashService {
           settings.moneyPrecision,
         );
         const expected = await this.expected(tx, id, session.opening);
+        const breakdown = Object.entries(body.denominations ?? {}).filter(
+          ([, count]) => count > 0,
+        );
+        if (
+          breakdown.length &&
+          !breakdown
+            .reduce(
+              (total, [value, count]) =>
+                total.plus(new Prisma.Decimal(value).mul(count)),
+              new Prisma.Decimal(0),
+            )
+            .eq(counted)
+        )
+          throw new BadRequestException('El desglose no suma lo contado');
         const closed = await tx.cashSession.update({
           where: { id },
           data: {
+            ...(breakdown.length
+              ? { countBreakdown: Object.fromEntries(breakdown) }
+              : {}),
             counted,
             expected,
             difference: counted.minus(expected),

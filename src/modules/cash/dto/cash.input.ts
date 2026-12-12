@@ -7,7 +7,18 @@ export const registerSchema = z
 export const openCashSchema = z
   .object({ cashRegisterId: uuid, opening: amount })
   .strict();
-export const closeCashSchema = z.object({ counted: amount }).strict();
+export const closeCashSchema = z
+  .object({
+    counted: amount,
+    /** Cuántos billetes o monedas de cada valor: `{ "20": 3, "0.5": 4 }`. */
+    denominations: z
+      .record(
+        z.string().regex(/^(0|[1-9]\d{0,5})(\.\d{1,2})?$/),
+        z.number().int().min(0).max(100000),
+      )
+      .optional(),
+  })
+  .strict();
 export const cashMovementSchema = z
   .object({ direction: z.enum(['IN', 'OUT']), amount, reason })
   .strict();
