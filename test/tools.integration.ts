@@ -1357,4 +1357,92 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     await post('backups', {}).expect(403);
     await get('backups/file/../../.env').expect(404);
   });
+
+  it('clasifica por antigüedad lo que deben los clientes, saldando primero lo más viejo', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const { session, cash } = await till();
+    const customer = (
+      await post('customers', { name: 'Don Pepe', consent: true }).expect(201)
+    ).body as Body;
+    const fiar = async (quantity: string) => {
+      const sale = (
+        await post('sales', {
+          warehouseId: warehouse,
+          cashSessionId: session,
+          customerId: customer.id,
+          lines: [{ variantId: variant.id, quantity }],
+        }).expect(201)
+      ).body as Body;
+      await post(`sales/${sale.id}/confirm`, {
+        credit: true,
+        payments: [],
+      }).expect(201);
+      return sale.id as string;
+    };
+    const old = await fiar('3'); // 31.50 de hace 70 días
+    await fiar('2'); // 21 de hoy
+    await prisma.sale.update({
+      where: { id: old },
+      data: { confirmedAt: new Date(Date.now() - 70 * 86_400_000) },
+    });
+    await post(`customers/${customer.id}/payments`, {
+      amount: '10.00',
+      methodId: cash,
+      cashSessionId: session,
+    }).expect(201);
+    const report = (await get('customers/receivables').expect(200))
+      .body as Body;
+    const row = (report.items as Body[]).find(
+      (i) => i.customerId === customer.id,
+    );
+    // El abono de 10 salda primero lo viejo: quedan 21.50 a 61-90 días y 21 al día (unidad a 10.50).
+    expect(row).toMatchObject({
+      balance: '42.5',
+      current: '21',
+      d61: '21.5',
+      d90: '0',
+      oldestDays: 70,
+    });
+    expect(Number((report.totals as Body).balance)).toBeGreaterThanOrEqual(
+      42.5,
+    );
+  });
+
+  it('arma el estado de resultados del mes con merma, ranking y meta diaria', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const before = (await get('monthly-results?months=3').expect(200))
+      .body as Body;
+    const monthNow = (before.months as Body[]).at(-1)!;
+    expect((before.months as Body[]).map((m) => m.month)).toHaveLength(3);
+    await post('inventory/adjustments', {
+      warehouseId: warehouse,
+      variantId: variant.id,
+      delta: '-2',
+      reason: 'Merma: rotura',
+    }).expect(201);
+    await patch('settings', { dailyGoal: '500.00' }).expect(200);
+    await patch('settings', { dailyGoal: '0' }).expect(400);
+    const after = (await get('monthly-results?months=3').expect(200))
+      .body as Body;
+    const row = (after.months as Body[]).at(-1)!;
+    // Dos panes perdidos salen de la utilidad neta, al costo del inventario.
+    const lost = Number(row.shrinkage) - Number(monthNow.shrinkage);
+    expect(lost).toBeGreaterThan(0);
+    expect(Number(monthNow.netProfit) - Number(row.netProfit)).toBeCloseTo(
+      lost,
+      2,
+    );
+    expect(
+      (after.shrinkageReasons as Body[]).find(
+        (r) => r.reason === 'Merma: rotura',
+      ),
+    ).toBeDefined();
+    expect((after.goal as Body).daily).toBe('500');
+    expect(Array.isArray(after.staff)).toBe(true);
+    await patch('settings', { dailyGoal: null }).expect(200);
+  });
 });
