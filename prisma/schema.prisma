@@ -606,6 +606,7 @@ model Organization {
   taxIncluded                    Boolean             @default(false)
   discountLimit                  Decimal             @default(0) @db.Decimal(7, 4)
   loyaltyRate                    Decimal             @default(0) @db.Decimal(5, 2)
+  dailyGoal                      Decimal?            @db.Decimal(18, 4)
   allowNegativeStock             Boolean             @default(false)
   receiptPrefix                  String              @default("V") @db.VarChar(12)
   id                             String              @id @default(uuid()) @db.Uuid
