@@ -88,6 +88,98 @@ export class CustomersService {
     return { balance, creditLimit: customer.creditLimit, entries };
   }
 
+  /**
+   * Cuentas por cobrar con su antigüedad. Los abonos y devoluciones saldan primero la deuda
+   * más vieja; lo que queda pendiente se clasifica por los días desde la venta.
+   */
+  async receivables(actor: Actor) {
+    await this.domain.authorize(this.domain.db, actor, 'manage');
+    const org = actor.organizationId;
+    const [charges, reductions] = await Promise.all([
+      this.domain.db.$queryRaw<
+        Array<{ id: string; amount: string; at: Date }>
+      >`SELECT "customerId" AS id, credit::text AS amount, "confirmedAt" AS at FROM "Sale"
+          WHERE "organizationId"=${org}::uuid AND "confirmedAt" IS NOT NULL AND credit > 0
+            AND "customerId" IS NOT NULL ORDER BY "confirmedAt"`,
+      this.domain.db.$queryRaw<Array<{ id: string; amount: string }>>`
+        SELECT id, SUM(amount)::text AS amount FROM (
+          SELECT s."customerId" AS id, r."creditApplied" AS amount FROM "SaleReturn" r
+            JOIN "Sale" s ON s.id=r."saleId" WHERE r."organizationId"=${org}::uuid
+          UNION ALL
+          SELECT "customerId", amount FROM "CustomerPayment" WHERE "organizationId"=${org}::uuid
+        ) t WHERE id IS NOT NULL GROUP BY id`,
+    ]);
+    const paid = new Map(
+      reductions.map((r) => [r.id, new Prisma.Decimal(r.amount)]),
+    );
+    const now = Date.now();
+    const rows = new Map<
+      string,
+      {
+        customerId: string;
+        balance: Prisma.Decimal;
+        current: Prisma.Decimal;
+        d31: Prisma.Decimal;
+        d61: Prisma.Decimal;
+        d90: Prisma.Decimal;
+        oldestDays: number;
+      }
+    >();
+    for (const charge of charges) {
+      let amount = new Prisma.Decimal(charge.amount);
+      const available = paid.get(charge.id) ?? new Prisma.Decimal(0);
+      const used = Prisma.Decimal.min(available, amount);
+      paid.set(charge.id, available.minus(used));
+      amount = amount.minus(used);
+      if (amount.lte(0)) continue;
+      const days = Math.floor((now - charge.at.getTime()) / 86_400_000);
+      const row = rows.get(charge.id) ?? {
+        customerId: charge.id,
+        balance: new Prisma.Decimal(0),
+        current: new Prisma.Decimal(0),
+        d31: new Prisma.Decimal(0),
+        d61: new Prisma.Decimal(0),
+        d90: new Prisma.Decimal(0),
+        oldestDays: 0,
+      };
+      row.balance = row.balance.plus(amount);
+      const bucket =
+        days <= 30
+          ? 'current'
+          : days <= 60
+            ? 'd31'
+            : days <= 90
+              ? 'd61'
+              : 'd90';
+      row[bucket] = row[bucket].plus(amount);
+      row.oldestDays = Math.max(row.oldestDays, days);
+      rows.set(charge.id, row);
+    }
+    const names = await this.domain.db.customer.findMany({
+      where: { organizationId: org, id: { in: [...rows.keys()] } },
+      select: { id: true, name: true, phone: true },
+    });
+    const items = [...rows.values()]
+      .map((row) => ({
+        ...row,
+        name: names.find((n) => n.id === row.customerId)?.name ?? '',
+        phone: names.find((n) => n.id === row.customerId)?.phone ?? null,
+      }))
+      .sort((a, b) => b.oldestDays - a.oldestDays);
+    const sum = (key: 'balance' | 'current' | 'd31' | 'd61' | 'd90') =>
+      items.reduce((t, i) => t.plus(i[key]), new Prisma.Decimal(0));
+    return {
+      totals: {
+        balance: sum('balance'),
+        current: sum('current'),
+        d31: sum('d31'),
+        d61: sum('d61'),
+        d90: sum('d90'),
+      },
+      items,
+    };
+  }
+
   /** Qué compra el cliente y cuánto saldo de puntos tiene. */
   async profile(actor: Actor, id: string) {
     await this.domain.authorize(this.domain.db, actor, 'sell');
