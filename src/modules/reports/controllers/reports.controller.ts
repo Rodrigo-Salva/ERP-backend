@@ -22,6 +22,7 @@ import { AuthenticatedRequest } from '../../../common/auth/authenticated-request
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
 import { ProductInsightsService } from '../services/product-insights.service';
+import { MonthlyResultsService } from '../services/monthly-results.service';
 import { SalesInsightsService } from '../services/sales-insights.service';
 import { ReportExportService } from '../services/report-export.service';
 import { ReportsService } from '../services/reports.service';
@@ -29,6 +30,12 @@ import { ReportsService } from '../services/reports.service';
 const insightsSchema = z
   .object({
     days: z.coerce.number().int().min(7).max(365).default(30),
+    branchId: uuid.optional(),
+  })
+  .strict();
+const monthlySchema = z
+  .object({
+    months: z.coerce.number().int().min(1).max(24).default(6),
     branchId: uuid.optional(),
   })
   .strict();
@@ -54,7 +61,17 @@ export class ReportsController {
     private readonly dashboards: DashboardService,
     private readonly insights: ProductInsightsService,
     private readonly salesInsights: SalesInsightsService,
+    private readonly monthly: MonthlyResultsService,
   ) {}
+
+  @Get('monthly-results')
+  monthlyResults(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(monthlySchema)) q: z.infer<typeof monthlySchema>,
+  ) {
+    return this.monthly.results(actor(req, org), q.months, q.branchId);
+  }
 
   @Get('sales-insights')
   salesPatterns(

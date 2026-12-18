@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { label, rate, uuid } from '../../../common/domain/input';
+import { amount, label, rate, uuid } from '../../../common/domain/input';
 
 /** Código corto en mayúsculas (sucursales, almacenes y métodos de pago). */
 export const code = z
@@ -25,6 +25,11 @@ export const settingsSchema = organizationSchema
     discountLimit: rate.optional(),
     /** % de lo que compra el cliente que le queda como saldo; 0 = apagado. */
     loyaltyRate: rate.optional(),
+    /** Meta de ventas por día; null la quita. */
+    dailyGoal: amount
+      .refine((value) => Number(value) > 0)
+      .nullable()
+      .optional(),
     allowNegativeStock: z.boolean().optional(),
     receiptPrefix: code.refine((value) => value.length <= 12).optional(),
   })
