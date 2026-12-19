@@ -21,6 +21,7 @@ import {
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
+import { ProfitabilityService } from '../services/profitability.service';
 import { ProductInsightsService } from '../services/product-insights.service';
 import { NotificationsService } from '../services/notifications.service';
 import { MonthlyResultsService } from '../services/monthly-results.service';
@@ -64,6 +65,7 @@ export class ReportsController {
     private readonly salesInsights: SalesInsightsService,
     private readonly monthly: MonthlyResultsService,
     private readonly notifications: NotificationsService,
+    private readonly profitability: ProfitabilityService,
   ) {}
 
   @Get('notifications')
@@ -99,6 +101,77 @@ export class ReportsController {
     @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
   ) {
     return this.insights.insights(actor(req, org), q.days, q.branchId);
+  }
+
+  @Get('profitability')
+  profitabilityReport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
+  ) {
+    return this.profitability.profitability(
+      actor(req, org),
+      q.days,
+      q.branchId,
+    );
+  }
+
+  @Get('cash-projection')
+  cashProjection(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(pageSchema)) q: PageInput,
+  ) {
+    return this.profitability.cashProjection(actor(req, org), q.branchId);
+  }
+
+  @Get('profitability/:format')
+  async profitabilityExport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('format', new InputPipe(z.enum(['csv', 'xlsx'])))
+    format: 'csv' | 'xlsx',
+    @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const file = await this.exports.profitabilityFile(
+      actor(req, org),
+      q.days,
+      q.branchId,
+      format,
+    );
+    return this.send(response, file, 'rentabilidad', format);
+  }
+
+  @Get('cash-projection/:format')
+  async projectionExport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('format', new InputPipe(z.enum(['csv', 'xlsx'])))
+    format: 'csv' | 'xlsx',
+    @Query(new InputPipe(pageSchema)) q: PageInput,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const file = await this.exports.projectionFile(
+      actor(req, org),
+      q.branchId,
+      format,
+    );
+    return this.send(response, file, 'proyeccion-caja', format);
+  }
+
+  private send(
+    response: Response,
+    file: Buffer | string,
+    name: string,
+    format: 'csv' | 'xlsx',
+  ) {
+    response.type(format === 'csv' ? 'text/csv' : XLSX_TYPE);
+    response.setHeader(
+      'Content-Disposition',
+      `attachment; filename="tendio-${name}-${new Date().toISOString().slice(0, 10)}.${format}"`,
+    );
+    return typeof file === 'string' ? file : new StreamableFile(file);
   }
 
   @Get('dashboard')

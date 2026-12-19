@@ -17,6 +17,11 @@ import {
   type Sheet,
   type WorkbookMeta,
 } from '../exports/report-workbook';
+import {
+  projectionSheets,
+  profitabilitySheets,
+} from '../exports/profitability-sheets';
+import { ProfitabilityService } from './profitability.service';
 import { ReportsService } from './reports.service';
 
 /** Exportaciones: CSV y libro de Excel con el mismo alcance y filtros que la pantalla. */
@@ -25,6 +30,7 @@ export class ReportExportService {
   constructor(
     private readonly domain: DomainService,
     private readonly reports: ReportsService,
+    private readonly profitability: ProfitabilityService,
   ) {}
 
   async csv(actor: Actor, type: ReportType, q: PageInput): Promise<string> {
@@ -48,6 +54,56 @@ export class ReportExportService {
       this.sheets(actor, type, q),
     ]);
     return { buffer: await buildWorkbook(sheets, meta) };
+  }
+
+  /** Rentabilidad por categoría y cliente (Excel o CSV de la hoja de clientes). */
+  async profitabilityFile(
+    actor: Actor,
+    days: number,
+    branchId: string | undefined,
+    format: 'csv' | 'xlsx',
+  ) {
+    const result = await this.profitability.profitability(
+      actor,
+      days,
+      branchId,
+    );
+    const sheets = profitabilitySheets(result);
+    return this.file(actor, branchId, sheets, format);
+  }
+
+  async projectionFile(
+    actor: Actor,
+    branchId: string | undefined,
+    format: 'csv' | 'xlsx',
+  ) {
+    const sheets = projectionSheets(
+      await this.profitability.cashProjection(actor, branchId),
+    );
+    return this.file(actor, branchId, sheets, format);
+  }
+
+  private async file(
+    actor: Actor,
+    branchId: string | undefined,
+    sheets: Sheet[],
+    format: 'csv' | 'xlsx',
+  ): Promise<Buffer | string> {
+    if (format === 'csv')
+      return csv(
+        sheets.flatMap((sheet) =>
+          sheet.rows.map((r) => {
+            const cells = Object.fromEntries(
+              Object.entries(r).filter(([key]) => key !== '__kind'),
+            );
+            return { hoja: sheet.name, ...cells };
+          }),
+        ),
+      );
+    return buildWorkbook(
+      sheets,
+      await this.meta(actor, { branchId } as PageInput),
+    );
   }
 
   /** Datos de cabecera: tienda, sucursal, período, zona horaria y símbolo de moneda. */

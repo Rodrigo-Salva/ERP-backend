@@ -8,6 +8,7 @@ import { DashboardService } from './services/dashboard.service';
 import { NotificationsService } from './services/notifications.service';
 import { MonthlyResultsService } from './services/monthly-results.service';
 import { SalesInsightsService } from './services/sales-insights.service';
+import { ProfitabilityService } from './services/profitability.service';
 import { ProductInsightsService } from './services/product-insights.service';
 import { PurchasesReportService } from './services/purchases-report.service';
 import { ReportExportService } from './services/report-export.service';
@@ -21,6 +22,7 @@ import { StockReportService } from './services/stock-report.service';
   controllers: [ReportsController],
   providers: [
     ReportSupportService,
+    ProfitabilityService,
     SalesReportService,
     StockReportService,
     CashReportService,
