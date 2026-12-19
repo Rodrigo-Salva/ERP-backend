@@ -5,6 +5,7 @@ import { ExpenseCategoriesController } from './controllers/expense-categories.co
 import { OrganizationSettingsController } from './controllers/organization-settings.controller';
 import { PaymentMethodsController } from './controllers/payment-methods.controller';
 import { StructureController } from './controllers/structure.controller';
+import { BackupSchedulerService } from './services/backup-scheduler.service';
 import { BackupsService } from './services/backups.service';
 import { ExpenseCategoriesService } from './services/expense-categories.service';
 import { OrganizationSettingsService } from './services/organization-settings.service';
@@ -27,6 +28,7 @@ import { StructureService } from './services/structure.service';
     PaymentMethodsService,
     ExpenseCategoriesService,
     BackupsService,
+    BackupSchedulerService,
   ],
 })
 export class AdminModule {}

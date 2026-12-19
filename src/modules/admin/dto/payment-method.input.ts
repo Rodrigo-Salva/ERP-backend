@@ -2,7 +2,13 @@ import { z } from 'zod';
 import { code } from './organization.input';
 
 export const methodSchema = z
-  .object({ name: z.string().trim().min(1).max(80), code, isCash: z.boolean() })
+  .object({
+    name: z.string().trim().min(1).max(80),
+    code,
+    isCash: z.boolean(),
+    /** Pide el número de operación al cobrar (Yape, Plin, transferencias). */
+    requiresReference: z.boolean().optional(),
+  })
   .strict();
 export const methodPatch = methodSchema
   .partial()

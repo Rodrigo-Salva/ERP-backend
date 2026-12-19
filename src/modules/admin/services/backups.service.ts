@@ -15,7 +15,7 @@ const run = promisify(execFile);
 const NAME = /^erp-[A-Za-z0-9_]+-\d{8}T\d{6}Z\.dump$/;
 
 /**
- * Respaldos desde la pantalla. Reusa `scripts/db-tools.js` (pg_dump). Solo se habilita con
+ * Respaldos desde la pantalla. Reusa `scripts/db/db-tools.js` (pg_dump). Solo se habilita con
  * BACKUP_UI_ENABLED=true y cuando la base tiene una única tienda, porque el archivo contiene
  * toda la base de datos. Restaurar sigue siendo un paso manual (`npm run db:restore`).
  */
@@ -68,7 +68,7 @@ export class BackupsService {
       await mkdir(this.directory(), { recursive: true });
       await run(
         process.execPath,
-        [join(process.cwd(), 'scripts/db-tools.js'), 'backup'],
+        [join(process.cwd(), 'scripts/db/db-tools.js'), 'backup'],
         { env: process.env, timeout: 5 * 60_000 },
       );
     } catch {

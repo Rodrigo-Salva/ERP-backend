@@ -26,10 +26,25 @@ export const settingsSchema = organizationSchema
     /** % de lo que compra el cliente que le queda como saldo; 0 = apagado. */
     loyaltyRate: rate.optional(),
     /** Meta de ventas por día; null la quita. */
+    /** Enlace del catálogo público (minúsculas, números y guiones); null lo apaga. */
+    catalogSlug: z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9-]{2,39}$/)
+      .nullable()
+      .optional(),
     dailyGoal: amount
       .refine((value) => Number(value) > 0)
       .nullable()
       .optional(),
+    /** Avisar al cliente por WhatsApp cuando su pedido sale (si él lo aceptó). */
+    whatsappOrderUpdates: z.boolean().optional(),
+    /** Permitir enviar recordatorios de deuda por WhatsApp. */
+    whatsappDebtReminders: z.boolean().optional(),
+    /** Enviar la boleta por WhatsApp a quien compra (si aceptó los avisos). */
+    whatsappReceipts: z.boolean().optional(),
+    /** Avisar al dueño por WhatsApp (caja con diferencia, stock bajo). */
+    whatsappOwnerAlerts: z.boolean().optional(),
+    whatsappOwnerPhone: z.string().trim().min(8).max(40).nullable().optional(),
     allowNegativeStock: z.boolean().optional(),
     receiptPrefix: code.refine((value) => value.length <= 12).optional(),
   })
