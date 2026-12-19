@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { amount, label, reason, uuid } from '../../../common/domain/input';
+import {
+  amount,
+  label,
+  rate,
+  reason,
+  uuid,
+} from '../../../common/domain/input';
 
 export const customerSchema = z
   .object({
@@ -9,6 +15,10 @@ export const customerSchema = z
     consent: z.literal(true),
     /** Tope de deuda al fiado; null = sin límite. */
     creditLimit: amount.nullable().optional(),
+    /** % de descuento en toda compra; lo puede sobrepasar el límite general. */
+    discountRate: rate.optional(),
+    /** Siempre cobra el precio por mayor cuando el artículo lo tiene. */
+    wholesale: z.boolean().optional(),
   })
   .strict();
 export const customerPaymentSchema = z

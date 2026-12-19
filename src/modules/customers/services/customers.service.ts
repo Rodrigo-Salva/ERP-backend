@@ -429,9 +429,14 @@ export class CustomersService {
       body,
       async (tx, member) => {
         const { consent, archived, ...data } = body as CustomerPatch;
-        if (data.creditLimit !== undefined && member.role === 'CASHIER')
+        if (
+          (data.creditLimit !== undefined ||
+            data.discountRate !== undefined ||
+            data.wholesale !== undefined) &&
+          member.role === 'CASHIER'
+        )
           throw new ForbiddenException(
-            'El límite de fiado lo define un encargado',
+            'El fiado y los beneficios del cliente los define un encargado',
           );
         if (
           id &&
