@@ -10,6 +10,7 @@ import { CashService } from '../../cash/services/cash.service';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { PageInput, paging } from '../../../common/domain/input';
 import {
+  CustomerImportInput,
   CustomerInput,
   CustomerPatch,
   CustomerPaymentInput,
@@ -420,6 +421,51 @@ export class CustomersService {
       GROUP BY id`;
     for (const row of rows) totals.set(row.id, new Prisma.Decimal(row.balance));
     return totals;
+  }
+  /** Carga masiva: los nombres que ya existen se saltan, no se duplican. */
+  import(actor: Actor, body: CustomerImportInput) {
+    return this.domain.run(
+      actor,
+      'manage',
+      'customer.import',
+      body,
+      async (tx) => {
+        const existing = new Set(
+          (
+            await tx.customer.findMany({
+              where: { organizationId: actor.organizationId },
+              select: { name: true },
+            })
+          ).map((c) => c.name.toLowerCase()),
+        );
+        const fresh = [];
+        let skipped = 0;
+        for (const row of body.rows) {
+          const key = row.name.toLowerCase();
+          if (existing.has(key)) {
+            skipped += 1;
+            continue;
+          }
+          existing.add(key);
+          fresh.push({
+            organizationId: actor.organizationId,
+            name: row.name,
+            phone: row.phone ?? null,
+            email: row.email ?? null,
+            creditLimit: row.creditLimit ?? null,
+            consentAt: new Date(),
+          });
+        }
+        await tx.customer.createMany({ data: fresh });
+        await this.domain.audit(
+          tx,
+          actor,
+          'customer.imported',
+          actor.organizationId,
+        );
+        return { created: fresh.length, skipped };
+      },
+    );
   }
   save(actor: Actor, body: CustomerInput | CustomerPatch, id?: string) {
     return this.domain.run(

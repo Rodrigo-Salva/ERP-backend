@@ -36,3 +36,24 @@ export const customerPatch = customerSchema
 
 export type CustomerInput = z.infer<typeof customerSchema>;
 export type CustomerPatch = z.infer<typeof customerPatch>;
+
+/** Alta masiva de clientes: quien importa declara que tiene su autorización para guardar sus datos. */
+export const customerImportSchema = z
+  .object({
+    consent: z.literal(true),
+    rows: z
+      .array(
+        z
+          .object({
+            name: label,
+            phone: z.string().trim().max(40).optional(),
+            email: z.email().max(254).optional(),
+            creditLimit: amount.optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(300),
+  })
+  .strict();
+export type CustomerImportInput = z.infer<typeof customerImportSchema>;

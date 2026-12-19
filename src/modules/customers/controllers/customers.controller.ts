@@ -23,10 +23,12 @@ import { CustomersService } from '../services/customers.service';
 import {
   customerPatch,
   customerPaymentSchema,
+  customerImportSchema,
   customerSchema,
   CustomerPaymentInput,
   voidPaymentSchema,
   VoidPaymentInput,
+  CustomerImportInput,
   CustomerInput,
   CustomerPatch,
 } from '../dto/customers.input';
@@ -52,6 +54,15 @@ export class CustomersController {
     @Body(new InputPipe(customerSchema)) body: CustomerInput,
   ) {
     return this.customers.save(actor(req, org), body);
+  }
+  @Post('import')
+  @InputDocs(customerImportSchema)
+  importCustomers(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Body(new InputPipe(customerImportSchema)) body: CustomerImportInput,
+  ) {
+    return this.customers.import(actor(req, org), body);
   }
   @Get('receivables')
   receivables(
