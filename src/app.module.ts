@@ -14,6 +14,8 @@ import { SalesModule } from './modules/sales/sales.module';
 import { CashModule } from './modules/cash/cash.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { PublicCatalogModule } from './modules/public-catalog/public-catalog.module';
+import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { ReportsModule } from './modules/reports/reports.module';
 
 @Module({
@@ -36,6 +38,8 @@ import { ReportsModule } from './modules/reports/reports.module';
     CustomersModule,
     AdminModule,
     ReportsModule,
+    PublicCatalogModule,
+    WhatsappModule,
   ],
 })
 export class AppModule implements NestModule {

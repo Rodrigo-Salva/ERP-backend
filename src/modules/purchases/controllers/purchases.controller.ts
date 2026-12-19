@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -19,6 +20,7 @@ import {
 } from '../../../common/domain/input';
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { PurchasesService } from '../services/purchases.service';
 import {
   SupplierInput,
@@ -46,6 +48,7 @@ export class PurchasesController {
     private readonly service: PurchasesService,
     private readonly accounts: SupplierAccountService,
     private readonly returns: PurchaseReturnsService,
+    private readonly whatsapp: WhatsappNotifierService,
   ) {}
 
   @Get('purchase-orders/:id/returns')
@@ -171,6 +174,17 @@ export class PurchasesController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.service.transition(actor(req, org), id, 'SENT');
+  }
+
+  /** Manda el pedido al WhatsApp del proveedor. */
+  @Post('purchase-orders/:id/whatsapp')
+  @HttpCode(200)
+  sendToSupplier(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.whatsapp.purchaseOrderToSupplier(actor(req, org), id);
   }
 
   @Post('purchase-orders/:id/cancel')

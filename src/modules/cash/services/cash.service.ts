@@ -16,9 +16,13 @@ import {
   OpenCashInput,
   RegisterInput,
 } from '../dto/cash.input';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 @Injectable()
 export class CashService {
-  constructor(private readonly domain: DomainService) {}
+  constructor(
+    private readonly domain: DomainService,
+    private readonly whatsapp: WhatsappNotifierService,
+  ) {}
   async session(
     tx: Prisma.TransactionClient,
     actor: Actor,
@@ -146,7 +150,7 @@ export class CashService {
   }
   async close(actor: Actor, id: string, body: CloseCashInput, key?: string) {
     const original = await this.session(this.domain.db, actor, id, false);
-    return this.domain.run(
+    const closed = await this.domain.run(
       actor,
       'sell',
       `cash.close:${id}`,
@@ -197,6 +201,8 @@ export class CashService {
       },
       { branchId: original.branchId, idempotent: true, key },
     );
+    await this.whatsapp.cashClosed(actor, id);
+    return closed;
   }
   async manual(
     actor: Actor,

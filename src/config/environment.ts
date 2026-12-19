@@ -22,6 +22,12 @@ const environmentSchema = z.object({
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
+  /** Servicio de WhatsApp (carpeta whatssap). Sin ambos valores, los avisos quedan apagados. */
+  WHATSAPP_URL: httpOrigin.optional(),
+  WHATSAPP_API_KEY: z.string().min(24).optional(),
+  /** Clave que cifra los secretos de la verificación en dos pasos. Sin ella, no se puede activar. */
+  TOTP_KEY: z.string().min(32).optional(),
+  BACKUP_AUTO_HOURS: z.coerce.number().int().min(0).max(168).default(0),
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
     .default('development'),
