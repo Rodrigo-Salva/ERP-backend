@@ -106,7 +106,7 @@ export class MonthlyResultsService {
 
     const monthStart = Prisma.sql`date_trunc('month', now() AT TIME ZONE ${tz}) AT TIME ZONE ${tz}`;
     const dayStart = Prisma.sql`date_trunc('day', now() AT TIME ZONE ${tz}) AT TIME ZONE ${tz}`;
-    const [staff, today, reasons] = await Promise.all([
+    const [staff, today, reasons, shifts] = await Promise.all([
       this.domain.db.$queryRaw<
         Array<{ id: string; name: string; sales: number; total: string }>
       >`
@@ -127,11 +127,31 @@ export class MonthlyResultsService {
           AND m."branchId"=ANY(${branches}::uuid[]) AND m.kind='ADJUSTMENT' AND m.delta < 0
           AND m."createdAt" >= ${since}
         GROUP BY m.reason ORDER BY SUM(-m."valueDelta") DESC LIMIT 10`,
+      this.domain.db.$queryRaw<
+        Array<{
+          id: string;
+          name: string;
+          sessions: number;
+          hours: string;
+          difference: string;
+          shortages: number;
+        }>
+      >`
+        SELECT u.id, u.name, COUNT(*)::int AS sessions,
+          COALESCE(ROUND(SUM(EXTRACT(EPOCH FROM (c."closedAt" - c."createdAt")) / 3600)::numeric, 1), 0)::text AS hours,
+          COALESCE(SUM(c.difference), 0)::text AS difference,
+          COUNT(*) FILTER (WHERE c.difference < 0)::int AS shortages
+        FROM "CashSession" c JOIN "User" u ON u.id=c."actorId"
+        WHERE c."organizationId"=${org}::uuid AND c."branchId"=ANY(${branches}::uuid[])
+          AND c."createdAt" >= ${monthStart}
+        GROUP BY u.id, u.name ORDER BY SUM(c.difference) ASC NULLS LAST LIMIT 20`,
     ]);
     return {
       timeZone: tz,
       months: rows,
       staff,
+      /** Turnos de caja del mes por persona: horas, diferencias y veces que faltó dinero. */
+      shifts,
       shrinkageReasons: reasons,
       goal: {
         daily: dailyGoal,
