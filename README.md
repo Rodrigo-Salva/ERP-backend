@@ -10,14 +10,15 @@ El backend implementa todo el alcance de la primera versión definido en [ERP-SP
 
 ```text
 backend/
-  config/             # Nest, Prisma, Jest, ESLint y compilación
+  config/             # prisma/, jest/, nest/ (compilación) y eslint.config.js
   docs/               # Seguimiento y decisiones del backend
   prisma/             # Esquema y migraciones de PostgreSQL
-  scripts/            # Respaldo, restauración y verificación
+  scripts/            # db/ (respaldo, restauración), windows/ (tareas programadas), tools/ (prueba de carga)
   src/                # Código de la API (modules/, common/, cli/)
-  test/               # Pruebas unitarias e integración
+  test/               # unit/ (sin base de datos), integration/ (PostgreSQL real) y support/ (preparación y limpieza)
   .env                # Credenciales locales; no se versiona
   .env.example        # Plantilla de configuración
+  Dockerfile          # Imagen de producción (la composición completa está en ../deploy)
   package.json        # Dependencias y comandos
   README.md
 ```
@@ -269,7 +270,7 @@ También: `wholesalePrice` y `wholesaleMinQty` en variantes, `POST /products/bul
 | `POST /sales/:id/cancel` | Descarta un borrador (sin permiso especial) o anula una venta confirmada devolviéndola completa (`sales.cancel`). |
 | `GET`/`POST /expenses` | Gastos; si se pagan desde caja generan una única salida de efectivo (`cash.adjust`). |
 
-Cálculo (ejemplos ejecutables en `test/calculations.spec.ts`): el descuento se aplica **antes** del impuesto; el impuesto, configurable por organización, puede estar **incluido** en el precio o **agregado**; el redondeo es `HALF_UP` por línea con la precisión monetaria de la organización. Las devoluciones parciales usan diferencias de acumulados para que, al completarse, sumen exactamente lo cobrado.
+Cálculo (ejemplos ejecutables en `test/unit/calculations.spec.ts`): el descuento se aplica **antes** del impuesto; el impuesto, configurable por organización, puede estar **incluido** en el precio o **agregado**; el redondeo es `HALF_UP` por línea con la precisión monetaria de la organización. Las devoluciones parciales usan diferencias de acumulados para que, al completarse, sumen exactamente lo cobrado.
 
 Efectivo esperado = fondo inicial + cobros en efectivo − cambio entregado − reembolsos en efectivo − gastos de caja ± movimientos manuales. Las transferencias y otros medios no lo modifican. Una venta solo se confirma con una sesión abierta de la misma sucursal; el cajero solo opera sus propias cajas. Cierre y confirmación son mutuamente serializables. Los descuentos sobre `discountLimit` exigen `sales.discount`.
 
@@ -302,7 +303,7 @@ npm run build
 
 Última verificación desde una base vacía: 5 migraciones aplicadas sin deriva respecto de `schema.prisma`, 29 pruebas unitarias/HTTP y 73 de integración aprobadas, además de lint, formato, tipos y build sin errores. Se ejecutó sobre PostgreSQL 17 local, con el rol `erp` (sin permisos de administrador).
 
-Verificación del 27 de noviembre de 2026 (sobre la base de pruebas existente, migración `presentations_credit` aplicada sin deriva): 33 pruebas unitarias/HTTP y 88 de integración, lint, formato, tipos y build sin errores.
+Última verificación (diciembre de 2026, 10 migraciones nuevas aplicadas sin deriva): 66 pruebas unitarias/HTTP y 130 de integración, lint, formato, tipos y build sin errores.
 
 Para preparar la base de pruebas y ejecutar integración usando `TEST_DATABASE_URL` de `.env`:
 
@@ -311,7 +312,7 @@ npm run db:deploy:test
 npm run test:integration
 ```
 
-El nombre de la base de pruebas debe terminar en `_test`. Las pruebas generan UUID propios y eliminan únicamente sus registros (con un helper que desactiva los triggers de inmutabilidad solo durante esa limpieza). La integración continua no está configurada todavía.
+El nombre de la base de pruebas debe terminar en `_test`. Las pruebas generan UUID propios y eliminan únicamente sus registros (con un helper que desactiva los triggers de inmutabilidad solo durante esa limpieza). La integración continua está en `.github/workflows/ci.yml`; falta comprobar que pasa en GitHub.
 
 ## Datos de demostración
 
@@ -336,8 +337,8 @@ npm run db:backup:verify          # respalda, restaura en una base temporal y co
 **Arranque con un clic (Windows):**
 
 ```powershell
-.\scripts\tendio.ps1 -Shortcut    # una vez: crea el acceso directo "Tendio"
-.\scripts\tendio.ps1 -Stop        # detener
+.\scripts\windows\tendio.ps1 -Shortcut    # una vez: crea el acceso directo "Tendio"
+.\scripts\windows\tendio.ps1 -Stop        # detener
 ```
 
 El acceso directo compila si hay commits nuevos, hace un respaldo antes de aplicar migraciones pendientes, arranca ambas partes solo para este equipo y abre el navegador. Requiere `frontend/` junto a `backend/`, `npm install` en los dos y PostgreSQL en marcha. Tras cambios sin commit usa `-Rebuild`. No lo uses mientras corre `npm run start:dev`. Registros en `.tmp/`.
@@ -351,8 +352,8 @@ El acceso directo compila si hay commits nuevos, hace un respaldo antes de aplic
 **Respaldo automático (Windows):**
 
 ```powershell
-.\scripts\schedule-backup.ps1 -At 20:00 -CopyTo E:\respaldos-tendio
-.\scripts\schedule-backup.ps1 -Remove     # para quitarlo
+.\scripts\windows\schedule-backup.ps1 -At 20:00 -CopyTo E:\respaldos-tendio
+.\scripts\windows\schedule-backup.ps1 -Remove     # para quitarlo
 ```
 
 Crea una tarea diaria; si el equipo estaba apagado a esa hora, respalda al encenderlo (con la sesión de Windows iniciada y PostgreSQL en marcha). `-CopyTo` guarda `BACKUP_COPY_DIR` en `.env` y deja una segunda copia ahí: usa un USB, otra unidad o una carpeta sincronizada. Cada resultado queda en `backups/backup.log`; revísalo de vez en cuando, porque un fallo no avisa en pantalla. El respaldo contiene todos los datos de la tienda sin cifrar.
@@ -374,9 +375,30 @@ npm run prisma:generate
 
 `db:migrate` requiere que el rol pueda crear una base temporal de comparación (shadow database) o una URL `SHADOW_DATABASE_URL` dedicada. Si usas esa variable, crea una base vacía separada, por ejemplo `erp_shadow`; Prisma puede reinicializarla, por lo que nunca debe apuntar a desarrollo ni pruebas. `db:deploy` solo aplica migraciones existentes y no requiere esa base temporal. Revisa y versiona el SQL generado.
 
-Las migraciones `catalog` e `integrity` incluyen restricciones SQL que no se expresan en `schema.prisma`: índices parciales (una variante predeterminada por producto, una sesión de caja abierta por punto, una invitación pendiente por correo), `CHECK` de importes, estados y precisión, y triggers de inmutabilidad. Consérvalas al generar nuevas migraciones. Tras editar el esquema, comprueba que no hay deriva con `npx prisma migrate diff --config config/prisma.config.ts --from-config-datasource --to-schema prisma/schema.prisma --exit-code`.
+Las migraciones `catalog` e `integrity` incluyen restricciones SQL que no se expresan en `schema.prisma`: índices parciales (una variante predeterminada por producto, una sesión de caja abierta por punto, una invitación pendiente por correo), `CHECK` de importes, estados y precisión, y triggers de inmutabilidad. Consérvalas al generar nuevas migraciones. Tras editar el esquema, comprueba que no hay deriva con `npx prisma migrate diff --config config/prisma/prisma.config.ts --from-config-datasource --to-schema prisma/schema.prisma --exit-code`.
 
 Para ejecutar la compilación: `npm run build` y luego `npm start`. Si falla la conexión, comprueba que PostgreSQL esté iniciado y que `DATABASE_URL` corresponda a un usuario y base existentes.
+
+## Funciones agregadas después de la primera versión
+
+| Tema | Dónde | Notas |
+|---|---|---|
+| Catálogo público y pedidos | `modules/public-catalog` | Rutas `public/catalog/:slug` (límite de peticiones propio) y `organizations/:org/catalog-orders` para el personal. Los precios y el stock se calculan en el servidor. |
+| Avisos por WhatsApp | `modules/whatsapp` | Habla con el servicio `whatssap/` por HTTP. Sin `WHATSAPP_URL` queda apagado. Cada envío queda en `WhatsappNotification` (única por organización y referencia) y no se repite. |
+| Alertas sensibles | `modules/whatsapp/services/sensitive-alerts.service.ts` | Cada 5 minutos revisa la auditoría (venta anulada, ajuste de inventario o caja, devolución de compra, cambio de membresía) y avisa al dueño. |
+| Verificación en dos pasos | `modules/auth/services/two-factor.service.ts` | TOTP (RFC 6238), secreto cifrado con `TOTP_KEY`, 8 códigos de rescate guardados con hash y protección contra reutilizar un código. |
+| Cupones, número de operación, cuotas, cumpleaños | `modules/sales`, `modules/customers` | Migraciones `20261225…` a `20261228…`. |
+| Rentabilidad y proyección de caja | `modules/reports/services/profitability.service.ts` | `reports/profitability?days=` y `reports/cash-projection`, con descarga en Excel y CSV (`…/profitability/xlsx`, `…/cash-projection/csv`, etc.). |
+| Respuestas automáticas de WhatsApp | `modules/whatsapp/services/whatsapp-inbound.service.ts` | `POST whatsapp/inbound` (con la clave compartida) recibe lo que el servicio reenvía y contesta «deuda», «puntos» y «ayuda» a clientes con permiso. Migración `20261229…`. |
+| Respaldos programados | `modules/admin/services/backup-scheduler.service.ts` | `BACKUP_AUTO_HOURS` (0 = apagado, máximo 168); revisa cada 10 minutos. |
+
+Variables nuevas (todas opcionales; ver `.env.example`): `WHATSAPP_URL`, `WHATSAPP_API_KEY` (24+ caracteres, la misma `API_KEY` del servicio), `TOTP_KEY` (32+ caracteres; sin ella no se puede activar la verificación en dos pasos) y `BACKUP_AUTO_HOURS`.
+
+Herramientas: `node scripts/tools/load-test.js --url <endpoint> [--token <JWT>] [--concurrency 20] [--requests 500]` mide latencia (p50/p95/p99) y errores de un endpoint de lectura; úsalo contra un entorno de prueba.
+
+### Por qué hay una carpeta `config/`
+
+La raíz solo conserva lo que las herramientas exigen encontrar ahí (`package.json`, `tsconfig.json`, `.env`). El resto de configuraciones (Nest, Prisma, Jest, ESLint, compilación) vive en `config/` y cada comando de `package.json` la indica con `--config`; por eso se usan los `npm run ...` y no los comandos sueltos. `scripts/` guarda utilidades que se ejecutan a mano (respaldo, restauración, prueba de carga y tareas de Windows).
 
 ## Mejoras opcionales para más adelante
 
@@ -392,7 +414,7 @@ No forman parte de la primera versión (FR-01 a FR-43) ni bloquean su uso. Se do
 
 - **Hoy:** cada organización tiene una sola tasa (`taxRate`) y un solo modo (`taxIncluded`), que se aplica a todas las líneas de una venta.
 - **Qué falta:** productos con tasa propia, exentos o con varias tasas (por ejemplo, alimentos básicos exentos y el resto gravado).
-- **Cómo abordarlo:** añadir la tasa (o una referencia a una tabla de tasas configurables) a la variante o al producto; copiar la tasa aplicada a `SaleLine` como parte del histórico (la línea ya guarda `tax`, pero hoy la tasa vive en `Sale.taxRate`); calcular cada línea con su tasa y desglosar el impuesto por tasa en el recibo y en los reportes (`netTax`). Los ejemplos de `test/calculations.spec.ts` deben ampliarse antes de programarlo, y la regla de redondeo (por línea o por documento) debe validarse con la normativa del país.
+- **Cómo abordarlo:** añadir la tasa (o una referencia a una tabla de tasas configurables) a la variante o al producto; copiar la tasa aplicada a `SaleLine` como parte del histórico (la línea ya guarda `tax`, pero hoy la tasa vive en `Sale.taxRate`); calcular cada línea con su tasa y desglosar el impuesto por tasa en el recibo y en los reportes (`netTax`). Los ejemplos de `test/unit/calculations.spec.ts` deben ampliarse antes de programarlo, y la regla de redondeo (por línea o por documento) debe validarse con la normativa del país.
 
 ### 3. Descuento sobre el total de la venta
 
