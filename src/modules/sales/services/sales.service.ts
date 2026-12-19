@@ -110,12 +110,19 @@ export class SalesService {
     const customer = customerId
       ? await tx.customer.findFirst({
           where: { id: customerId, organizationId },
-          select: { discountRate: true, wholesale: true },
+          select: {
+            discountRate: true,
+            wholesale: true,
+            group: { select: { discountRate: true, wholesale: true } },
+          },
         })
       : null;
     return {
-      discountRate: customer?.discountRate ?? new Prisma.Decimal(0),
-      wholesale: customer?.wholesale ?? false,
+      discountRate: Prisma.Decimal.max(
+        customer?.discountRate ?? 0,
+        customer?.group?.discountRate ?? 0,
+      ),
+      wholesale: Boolean(customer?.wholesale || customer?.group?.wholesale),
     };
   }
   async priceLines(
@@ -285,6 +292,51 @@ export class SalesService {
           where: { id: sale.branchId },
         });
         const totals = [];
+        // Lo apartado para otros clientes no se puede vender a un tercero.
+        const held = await tx.$queryRaw<
+          Array<{ variantId: string; quantity: string }>
+        >`
+          SELECT l->>'variantId' AS "variantId",
+            SUM((l->>'quantity')::numeric * COALESCE((l->>'factor')::numeric, 1))::text AS quantity
+          FROM "Layaway" y, jsonb_array_elements(y.lines) l
+          WHERE y."organizationId"=${actor.organizationId}::uuid
+            AND y."warehouseId"=${sale.warehouseId}::uuid AND y.status='OPEN'
+            AND (${body.layawayId ?? null}::uuid IS NULL OR y.id <> ${body.layawayId ?? null}::uuid)
+          GROUP BY 1`;
+        if (held.length && !settings.allowNegativeStock) {
+          const reserved = new Map(
+            held.map((h) => [h.variantId, new Prisma.Decimal(h.quantity)]),
+          );
+          const wanted = new Map<string, Prisma.Decimal>();
+          for (const line of sale.lines)
+            wanted.set(
+              line.variantId,
+              (wanted.get(line.variantId) ?? new Prisma.Decimal(0)).plus(
+                line.quantity.mul(line.factor),
+              ),
+            );
+          for (const [variantId, quantity] of wanted) {
+            const hold = reserved.get(variantId);
+            if (!hold) continue;
+            const balance = await tx.inventoryBalance.findUnique({
+              where: {
+                organizationId_warehouseId_variantId: {
+                  organizationId: actor.organizationId,
+                  warehouseId: sale.warehouseId,
+                  variantId,
+                },
+              },
+            });
+            if (
+              (balance?.quantity ?? new Prisma.Decimal(0))
+                .minus(hold)
+                .lt(quantity)
+            )
+              throw new ConflictException(
+                'Ese stock está apartado para otro cliente',
+              );
+          }
+        }
         const benefits = await this.benefits(
           tx,
           actor.organizationId,
