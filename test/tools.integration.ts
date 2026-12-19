@@ -1444,6 +1444,7 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     ).toBeDefined();
     expect((after.goal as Body).daily).toBe('500');
     expect(Array.isArray(after.staff)).toBe(true);
+    expect(Array.isArray(after.shifts)).toBe(true);
     await patch('settings', { dailyGoal: null }).expect(200);
   });
 
@@ -1495,6 +1496,130 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       where: { id: variant.id },
       data: { wholesalePrice: null, wholesaleMinQty: null },
     });
+  });
+
+  it('no vende a otro cliente lo que está apartado', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const balance = await prisma.inventoryBalance.findFirstOrThrow({
+      where: {
+        organizationId: org,
+        warehouseId: warehouse,
+        variantId: variant.id,
+      },
+    });
+    const { session, cash } = await till();
+    const customer = (
+      await post('customers', { name: 'Reserva', consent: true }).expect(201)
+    ).body as Body;
+    const apart = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        lines: [
+          { variantId: variant.id, quantity: balance.quantity.toString() },
+        ],
+      }).expect(201)
+    ).body as Body;
+    const other = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        lines: [{ variantId: variant.id, quantity: '1' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`sales/${other.id}/confirm`, {
+      payments: [{ methodId: cash, amount: String(other.total) }],
+    }).expect(409);
+    await post(`layaways/${apart.id}/cancel`, {}).expect(201);
+    await post(`sales/${other.id}/confirm`, {
+      payments: [{ methodId: cash, amount: String(other.total) }],
+    }).expect(201);
+  });
+
+  it('registra un pedido a domicilio, lo marca en camino y reserva su stock', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const { session } = await till();
+    const customer = (
+      await post('customers', {
+        name: 'Cliente delivery',
+        consent: true,
+      }).expect(201)
+    ).body as Body;
+    const order = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        delivery: { address: 'Av. Los Olivos 123, Lima' },
+        lines: [{ variantId: variant.id, quantity: '1' }],
+      }).expect(201)
+    ).body as Body;
+    expect(order).toMatchObject({ delivery: true, onTheWayAt: null });
+    await post(`layaways/${order.id}/dispatch`, {}).expect(201);
+    const listed = (await get('layaways').expect(200)).body.items as Body[];
+    const mine = listed.find((l) => l.id === order.id)!;
+    expect(mine).toMatchObject({
+      delivery: true,
+      address: 'Av. Los Olivos 123, Lima',
+    });
+    expect(mine.onTheWayAt).not.toBeNull();
+    // Un separado común no es un pedido a domicilio.
+    const plain = (
+      await post('layaways', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: customer.id,
+        lines: [{ variantId: variant.id, quantity: '1' }],
+      }).expect(201)
+    ).body as Body;
+    await post(`layaways/${plain.id}/dispatch`, {}).expect(409);
+    await post(`layaways/${order.id}/cancel`, {}).expect(201);
+    await post(`layaways/${plain.id}/cancel`, {}).expect(201);
+  });
+
+  it('da a cada cliente los beneficios de su grupo', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const { session } = await till();
+    const group = (
+      await post('customer-groups', {
+        name: 'Empleados',
+        discountRate: '20',
+      }).expect(201)
+    ).body as Body;
+    await post('customer-groups', { name: 'Empleados' }).expect(409);
+    const member = (
+      await post('customers', {
+        name: 'Empleado Juan',
+        consent: true,
+        groupId: group.id,
+      }).expect(201)
+    ).body as Body;
+    await post('customers', {
+      name: 'Con grupo inexistente',
+      consent: true,
+      groupId: randomUUID(),
+    }).expect(404);
+    const sale = (
+      await post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        customerId: member.id,
+        lines: [{ variantId: variant.id, quantity: '1' }],
+      }).expect(201)
+    ).body as Body;
+    expect((sale.lines as Body[])[0]).toMatchObject({ discountRate: '20' });
+    expect(
+      ((await get('customer-groups').expect(200)).body.items as Body[]).map(
+        (g) => g.name,
+      ),
+    ).toContain('Empleados');
   });
 
   it('avisa lo que necesita atención: deudas viejas y cajas que quedaron abiertas', async () => {
