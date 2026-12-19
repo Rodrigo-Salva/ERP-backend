@@ -2,11 +2,13 @@ import { Module } from '@nestjs/common';
 import { DomainModule } from '../../common/domain/domain.module';
 import { CashModule } from '../cash/cash.module';
 import { CustomersController } from './controllers/customers.controller';
+import { CustomerGroupsController } from './controllers/customer-groups.controller';
+import { CustomerGroupsService } from './services/customer-groups.service';
 import { CustomersService } from './services/customers.service';
 
 @Module({
   imports: [DomainModule, CashModule],
-  controllers: [CustomersController],
-  providers: [CustomersService],
+  controllers: [CustomersController, CustomerGroupsController],
+  providers: [CustomersService, CustomerGroupsService],
 })
 export class CustomersModule {}

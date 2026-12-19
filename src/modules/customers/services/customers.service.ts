@@ -478,12 +478,24 @@ export class CustomersService {
         if (
           (data.creditLimit !== undefined ||
             data.discountRate !== undefined ||
-            data.wholesale !== undefined) &&
+            data.wholesale !== undefined ||
+            data.groupId !== undefined) &&
           member.role === 'CASHIER'
         )
           throw new ForbiddenException(
             'El fiado y los beneficios del cliente los define un encargado',
           );
+        if (
+          data.groupId &&
+          !(await tx.customerGroup.findFirst({
+            where: {
+              id: data.groupId,
+              organizationId: actor.organizationId,
+              archivedAt: null,
+            },
+          }))
+        )
+          throw new NotFoundException('Grupo no encontrado');
         if (
           id &&
           archived &&

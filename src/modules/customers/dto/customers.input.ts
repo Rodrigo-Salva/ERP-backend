@@ -19,6 +19,8 @@ export const customerSchema = z
     discountRate: rate.optional(),
     /** Siempre cobra el precio por mayor cuando el artículo lo tiene. */
     wholesale: z.boolean().optional(),
+    /** Grupo de clientes; sus beneficios se suman a los propios. */
+    groupId: uuid.nullable().optional(),
   })
   .strict();
 export const customerPaymentSchema = z
@@ -57,3 +59,17 @@ export const customerImportSchema = z
   })
   .strict();
 export type CustomerImportInput = z.infer<typeof customerImportSchema>;
+
+export const customerGroupSchema = z
+  .object({
+    name: label,
+    discountRate: rate.default('0'),
+    wholesale: z.boolean().default(false),
+  })
+  .strict();
+export const customerGroupPatch = customerGroupSchema
+  .partial()
+  .extend({ archived: z.boolean().optional() })
+  .refine((v) => Object.keys(v).length > 0);
+export type CustomerGroupInput = z.infer<typeof customerGroupSchema>;
+export type CustomerGroupPatch = z.infer<typeof customerGroupPatch>;
