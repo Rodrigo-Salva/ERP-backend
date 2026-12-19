@@ -7,6 +7,6 @@ import { InventoryService } from './services/inventory.service';
   imports: [DomainModule],
   controllers: [InventoryController],
   providers: [InventoryService, ExpiryService],
-  exports: [InventoryService],
+  exports: [InventoryService, ExpiryService],
 })
 export class InventoryModule {}
