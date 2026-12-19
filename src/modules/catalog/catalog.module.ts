@@ -6,6 +6,7 @@ import { ImagesController } from './controllers/images.controller';
 import { ProductImagesService } from './services/product-images.service';
 import { PriceHistoryService } from './services/price-history.service';
 import { BulkPriceService } from './services/bulk-price.service';
+import { InternalBarcodesService } from './services/internal-barcodes.service';
 import { ImportService } from './services/import.service';
 import { OrganizationsModule } from '../organizations/organizations.module';
 import { CategoriesController } from './controllers/categories.controller';
@@ -34,6 +35,7 @@ import { VariantsService } from './services/variants.service';
     ProductsService,
     VariantsService,
     ImportService,
+    InternalBarcodesService,
     BulkPriceService,
     PriceHistoryService,
     ProductImagesService,

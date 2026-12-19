@@ -30,6 +30,7 @@ import {
 } from '../dto/import.input';
 import { BulkPriceService } from '../services/bulk-price.service';
 import { ImportService } from '../services/import.service';
+import { InternalBarcodesService } from '../services/internal-barcodes.service';
 import { ProductsService } from '../services/products.service';
 import {
   createProductSchema,
@@ -49,6 +50,7 @@ export class ProductsController {
     private readonly catalog: ProductsService,
     private readonly imports: ImportService,
     private readonly prices: BulkPriceService,
+    private readonly barcodes: InternalBarcodesService,
   ) {}
 
   @Post('bulk-price')
@@ -61,6 +63,14 @@ export class ProductsController {
     @Headers('idempotency-key') key?: string,
   ) {
     return this.prices.change(requestActor(req, organizationId), body, key);
+  }
+
+  @Post('barcodes')
+  generateBarcodes(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) organizationId: string,
+  ) {
+    return this.barcodes.generate(requestActor(req, organizationId));
   }
 
   @Post('import')
