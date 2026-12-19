@@ -1,3 +1,4 @@
+import { ean13Check } from '../src/modules/catalog/services/internal-barcodes.service';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -1507,5 +1508,61 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       expect.arrayContaining(['OVERDUE_DEBT', 'OPEN_CASH']),
     );
     expect(items.every((i) => Number(i.count) > 0)).toBe(true);
+    // Un producto que se vende bajo su costo se avisa a quien gestiona.
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    await prisma.productVariant.update({
+      where: { id: variant.id },
+      data: { price: '0.10', cost: '5.00' },
+    });
+    const alerts = (await get('notifications').expect(200)).body
+      .items as Body[];
+    expect(alerts.map((i) => i.kind)).toContain('BELOW_COST');
+    await prisma.productVariant.update({
+      where: { id: variant.id },
+      data: { price: variant.price, cost: variant.cost },
+    });
+  });
+
+  it('importa clientes sin duplicar los que ya existen y exige la autorización', async () => {
+    const rows = [
+      { name: 'Doña Rosa', phone: '999111222', creditLimit: '50.00' },
+      { name: 'Don Luis' },
+      { name: 'doña rosa' }, // repetida en el mismo archivo
+    ];
+    await post('customers/import', { rows }).expect(400); // falta consent
+    const first = (
+      await post('customers/import', { consent: true, rows }).expect(201)
+    ).body as Body;
+    expect(first).toEqual({ created: 2, skipped: 1 });
+    const again = (
+      await post('customers/import', { consent: true, rows }).expect(201)
+    ).body as Body;
+    expect(again).toEqual({ created: 0, skipped: 3 });
+  });
+
+  it('genera códigos de barras propios válidos solo para lo que no tiene', async () => {
+    const before = await prisma.productVariant.count({
+      where: { organizationId: org, barcode: null, archivedAt: null },
+    });
+    const result = (await post('products/barcodes', {}).expect(201))
+      .body as Body;
+    expect(result.assigned).toBe(Math.min(before, 200));
+    const codes = (
+      await prisma.productVariant.findMany({
+        where: { organizationId: org, barcode: { startsWith: '20' } },
+        select: { barcode: true },
+      })
+    ).map((v) => v.barcode!);
+    expect(codes.length).toBeGreaterThan(0);
+    for (const code of codes) {
+      expect(code).toMatch(/^\d{13}$/);
+      expect(code.slice(12)).toBe(ean13Check(code.slice(0, 12)));
+    }
+    expect(new Set(codes).size).toBe(codes.length);
+    const again = (await post('products/barcodes', {}).expect(201))
+      .body as Body;
+    expect(again.assigned).toBe(0);
   });
 });
