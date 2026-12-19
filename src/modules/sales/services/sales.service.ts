@@ -35,10 +35,11 @@ const unitPrice = (
     wholesaleMinQty: Prisma.Decimal | null;
   },
   quantity: Prisma.Decimal,
+  wholesale = false,
 ) =>
   variant.wholesalePrice &&
-  variant.wholesaleMinQty &&
-  quantity.gte(variant.wholesaleMinQty)
+  (wholesale ||
+    (variant.wholesaleMinQty && quantity.gte(variant.wholesaleMinQty)))
     ? variant.wholesalePrice
     : variant.price;
 const promoOf = (variant: {
@@ -100,13 +101,32 @@ export class SalesService {
       );
   }
   /** Líneas con nombre, precio vigente e importes; lo comparten ventas y cotizaciones. */
+  /** Descuento fijo y lista de mayorista del cliente; sin cliente no hay beneficios. */
+  private async benefits(
+    tx: Prisma.TransactionClient,
+    organizationId: string,
+    customerId?: string | null,
+  ) {
+    const customer = customerId
+      ? await tx.customer.findFirst({
+          where: { id: customerId, organizationId },
+          select: { discountRate: true, wholesale: true },
+        })
+      : null;
+    return {
+      discountRate: customer?.discountRate ?? new Prisma.Decimal(0),
+      wholesale: customer?.wholesale ?? false,
+    };
+  }
   async priceLines(
     tx: Prisma.TransactionClient,
     actor: Actor,
     member: Membership,
     input: SaleInput['lines'],
     settings: Organization,
+    customerId?: string | null,
   ) {
+    const benefits = await this.benefits(tx, actor.organizationId, customerId);
     if (
       new Set(input.map((l) => `${l.variantId}:${l.presentationId ?? ''}`))
         .size !== input.length
@@ -136,9 +156,17 @@ export class SalesService {
         line.quantity,
         presentation ? 0 : variant.product.unit.precision,
       );
-      const price = presentation?.price ?? unitPrice(variant, quantity);
-      const discountRate = new Prisma.Decimal(line.discountRate);
-      this.checkDiscount(member, discountRate, settings.discountLimit);
+      const price =
+        presentation?.price ?? unitPrice(variant, quantity, benefits.wholesale);
+      const discountRate = Prisma.Decimal.max(
+        new Prisma.Decimal(line.discountRate),
+        benefits.discountRate,
+      );
+      this.checkDiscount(
+        member,
+        discountRate,
+        Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+      );
       drafts.push({
         organizationId: actor.organizationId,
         variantId: variant.id,
@@ -208,6 +236,7 @@ export class SalesService {
           member,
           body.lines,
           settings,
+          body.customerId,
         );
         const created = await tx.sale.create({
           data: {
@@ -256,6 +285,11 @@ export class SalesService {
           where: { id: sale.branchId },
         });
         const totals = [];
+        const benefits = await this.benefits(
+          tx,
+          actor.organizationId,
+          sale.customerId,
+        );
         // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
         const current: Array<{
           variant: Awaited<ReturnType<DomainService['variant']>>;
@@ -268,7 +302,11 @@ export class SalesService {
             actor.organizationId,
             line.variantId,
           );
-          this.checkDiscount(member, line.discountRate, settings.discountLimit);
+          this.checkDiscount(
+            member,
+            line.discountRate,
+            Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+          );
           const presentation = line.factor.eq(1)
             ? null
             : await tx.productPresentation.findFirst({
@@ -286,7 +324,9 @@ export class SalesService {
           current.push({
             variant,
             presentation,
-            price: presentation?.price ?? unitPrice(variant, line.quantity),
+            price:
+              presentation?.price ??
+              unitPrice(variant, line.quantity, benefits.wholesale),
           });
         }
         const comboCuts = comboDiscounts(

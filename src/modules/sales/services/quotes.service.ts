@@ -44,6 +44,7 @@ export class QuotesService {
           member,
           body.lines,
           settings,
+          body.customerId,
         );
         const counter = await tx.documentCounter.upsert({
           where: {

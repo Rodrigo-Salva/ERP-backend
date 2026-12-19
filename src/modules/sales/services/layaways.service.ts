@@ -155,6 +155,7 @@ export class LayawaysService {
           member,
           body.lines,
           settings,
+          body.customerId,
         );
         const total = priced.reduce(
           (sum, l) => sum.plus(l.total),
