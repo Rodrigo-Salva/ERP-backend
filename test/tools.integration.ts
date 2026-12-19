@@ -1445,4 +1445,67 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     expect(Array.isArray(after.staff)).toBe(true);
     await patch('settings', { dailyGoal: null }).expect(200);
   });
+
+  it('cobra al cliente mayorista su precio y su descuento fijo, también al confirmar', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    await prisma.productVariant.update({
+      where: { id: variant.id },
+      data: { wholesalePrice: '8.00', wholesaleMinQty: '100' },
+    });
+    const { session } = await till();
+    const vip = (
+      await post('customers', {
+        name: 'Tienda vecina',
+        consent: true,
+        discountRate: '10',
+        wholesale: true,
+      }).expect(201)
+    ).body as Body;
+    const draft = async (customerId?: string) =>
+      (
+        await post('sales', {
+          warehouseId: warehouse,
+          cashSessionId: session,
+          customerId,
+          lines: [{ variantId: variant.id, quantity: '2' }],
+        }).expect(201)
+      ).body as Body;
+    const normal = await draft();
+    const special = await draft(vip.id as string);
+    const price = (sale: Body) => (sale.lines as Body[])[0]!;
+    expect(Number(price(normal).price)).toBe(Number(variant.price));
+    expect(price(special)).toMatchObject({ price: '8', discountRate: '10' });
+    expect(Number(special.total)).toBeLessThan(Number(normal.total));
+    // Al confirmar se vuelve a calcular con los mismos beneficios: no hay cambio de total.
+    await post(`sales/${special.id}/confirm`, {
+      credit: true,
+      payments: [],
+    }).expect(201);
+    expect(
+      (
+        await prisma.sale.findUniqueOrThrow({
+          where: { id: special.id as string },
+        })
+      ).total.toString(),
+    ).toBe(String(special.total));
+    await prisma.productVariant.update({
+      where: { id: variant.id },
+      data: { wholesalePrice: null, wholesaleMinQty: null },
+    });
+  });
+
+  it('avisa lo que necesita atención: deudas viejas y cajas que quedaron abiertas', async () => {
+    await prisma.cashSession.updateMany({
+      where: { organizationId: org, closedAt: null },
+      data: { createdAt: new Date(Date.now() - 2 * 86_400_000) },
+    });
+    const items = (await get('notifications').expect(200)).body.items as Body[];
+    const kinds = items.map((i) => i.kind);
+    expect(kinds).toEqual(
+      expect.arrayContaining(['OVERDUE_DEBT', 'OPEN_CASH']),
+    );
+    expect(items.every((i) => Number(i.count) > 0)).toBe(true);
+  });
 });
