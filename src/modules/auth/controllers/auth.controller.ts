@@ -19,6 +19,10 @@ import { InputDocs, InputPipe } from '../../../common/domain/input';
 import { RequestWithId } from '../../../common/http/request-context.middleware';
 import {
   changePasswordSchema,
+  twoFactorCodeSchema,
+  twoFactorDisableSchema,
+  TwoFactorCodeInput,
+  TwoFactorDisableInput,
   loginSchema,
   registerSchema,
   ChangePasswordInput,
@@ -27,6 +31,7 @@ import {
 } from '../dto/auth.input';
 import { ProfileResponseDto, SessionResponseDto } from '../dto/auth.response';
 import { AuthService } from '../services/auth.service';
+import { TwoFactorService } from '../services/two-factor.service';
 import {
   AuthenticatedRequest,
   Public,
@@ -90,7 +95,51 @@ export class AuthController {
 @ApiBearerAuth()
 @Controller('me')
 export class MeController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly twoFactor: TwoFactorService,
+  ) {}
+
+  @Get('two-factor')
+  twoFactorStatus(@Req() request: AuthenticatedRequest) {
+    return this.twoFactor.status(request.auth.userId);
+  }
+
+  @Post('two-factor/setup')
+  @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  twoFactorSetup(@Req() request: AuthenticatedRequest) {
+    return this.twoFactor.setup(request.auth.userId);
+  }
+
+  @Post('two-factor/enable')
+  @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @InputDocs(twoFactorCodeSchema)
+  twoFactorEnable(
+    @Body(new InputPipe(twoFactorCodeSchema)) body: TwoFactorCodeInput,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.twoFactor.enable(request.auth.userId, body.code);
+  }
+
+  @Post('two-factor/disable')
+  @HttpCode(204)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @InputDocs(twoFactorDisableSchema)
+  twoFactorDisable(
+    @Body(new InputPipe(twoFactorDisableSchema)) body: TwoFactorDisableInput,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return this.twoFactor.disable(
+      request.auth.userId,
+      body.password,
+      body.code,
+    );
+  }
 
   @Get()
   @ApiOperation({ summary: 'Usuario actual y membresías vigentes' })

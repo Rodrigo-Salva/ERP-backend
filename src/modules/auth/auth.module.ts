@@ -8,6 +8,7 @@ import { PasswordService } from './services/password.service';
 import { SessionGuard } from './guards/session.guard';
 import { DomainModule } from '../../common/domain/domain.module';
 import { MaintenanceService } from './services/maintenance.service';
+import { TwoFactorService } from './services/two-factor.service';
 import { MailService } from './services/mail.service';
 
 @Module({
@@ -21,6 +22,7 @@ import { MailService } from './services/mail.service';
     AuthService,
     PasswordService,
     MailService,
+    TwoFactorService,
     MaintenanceService,
     { provide: APP_GUARD, useClass: SessionGuard },
   ],

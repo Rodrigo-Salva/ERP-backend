@@ -20,6 +20,7 @@ import {
   RegisterInput,
 } from '../dto/auth.input';
 import { PasswordService } from './password.service';
+import { TwoFactorService } from './two-factor.service';
 
 @Injectable()
 export class AuthService {
@@ -27,6 +28,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly passwords: PasswordService,
     private readonly config: ConfigService<Environment, true>,
+    private readonly twoFactor: TwoFactorService,
   ) {}
 
   private createToken() {
@@ -139,6 +141,19 @@ export class AuthService {
     );
     if (!user || user.disabledAt || !valid)
       throw new UnauthorizedException('Credenciales incorrectas');
+    // Segundo paso: solo se pide cuando la contraseña ya fue correcta.
+    if (user.totpEnabledAt) {
+      if (!dto.code)
+        throw new UnauthorizedException({
+          message: 'Escribe el código de verificación',
+          code: 'TWO_FACTOR_REQUIRED',
+        });
+      if (!(await this.twoFactor.verifyLogin(user.id, dto.code)))
+        throw new UnauthorizedException({
+          message: 'Código de verificación incorrecto',
+          code: 'TWO_FACTOR_INVALID',
+        });
+    }
     const token = this.createToken();
     const expiresAt = this.expiration();
     await this.prisma.$transaction(async (tx) => {

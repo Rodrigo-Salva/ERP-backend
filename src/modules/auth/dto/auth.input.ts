@@ -5,7 +5,22 @@ import { email, password } from '../../../common/domain/input';
 const named = (min: number, max: number) =>
   z.string().min(min).max(max).regex(/\S/);
 
-export const loginSchema = z.object({ email, password }).strict();
+export const loginSchema = z
+  .object({
+    email,
+    password,
+    /** Código de 6 dígitos de la app, o un código de rescate. Solo si la cuenta usa dos pasos. */
+    code: z.string().trim().min(6).max(20).optional(),
+  })
+  .strict();
+export const twoFactorCodeSchema = z
+  .object({ code: z.string().trim().min(6).max(20) })
+  .strict();
+export const twoFactorDisableSchema = z
+  .object({ password, code: z.string().trim().min(6).max(20) })
+  .strict();
+export type TwoFactorCodeInput = z.infer<typeof twoFactorCodeSchema>;
+export type TwoFactorDisableInput = z.infer<typeof twoFactorDisableSchema>;
 
 export const registerSchema = z
   .object({
