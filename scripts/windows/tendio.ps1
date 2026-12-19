@@ -1,9 +1,9 @@
 # Arranca Tendio en esta computadora y abre el navegador.
 #
-#   .\scripts\tendio.ps1              # arrancar (si ya esta en marcha, solo abre el navegador)
-#   .\scripts\tendio.ps1 -Stop        # detener
-#   .\scripts\tendio.ps1 -Shortcut    # crear el acceso directo "Tendio" en el escritorio
-#   .\scripts\tendio.ps1 -Rebuild     # recompilar aunque no haya commits nuevos
+#   .\scripts\windows\tendio.ps1              # arrancar (si ya esta en marcha, solo abre el navegador)
+#   .\scripts\windows\tendio.ps1 -Stop        # detener
+#   .\scripts\windows\tendio.ps1 -Shortcut    # crear el acceso directo "Tendio" en el escritorio
+#   .\scripts\windows\tendio.ps1 -Rebuild     # recompilar aunque no haya commits nuevos
 #
 # Antes de aplicar cambios pendientes en la base hace un respaldo.
 # Solo texto ASCII: Windows PowerShell 5.1 lee este archivo como ANSI.
@@ -18,7 +18,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$backend = Split-Path -Parent $PSScriptRoot
+$backend = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $frontend = Join-Path (Split-Path -Parent $backend) 'frontend'
 $state = Join-Path $backend '.tmp'
 $pidFile = Join-Path $state "tendio-$BackendPort.pids"

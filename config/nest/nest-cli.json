@@ -4,6 +4,6 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "tsConfigPath": "config/tsconfig.build.json"
+    "tsConfigPath": "config/nest/tsconfig.build.json"
   }
 }

@@ -1,0 +1,13 @@
+node_modules
+dist
+.next
+.env
+.env.*
+!.env.example
+data
+backups
+.local-mail
+coverage
+test-results
+playwright-report
+*.log

@@ -43,7 +43,7 @@ jobs:
       - run: npm run db:deploy
       - run: npm run db:deploy:test
       - name: Comprobar que no hay deriva respecto del esquema
-        run: npx prisma migrate diff --config config/prisma.config.ts --from-config-datasource --to-schema prisma/schema.prisma --exit-code
+        run: npx prisma migrate diff --config config/prisma/prisma.config.ts --from-config-datasource --to-schema prisma/schema.prisma --exit-code
       - run: npm run lint
       - run: npm run format:check
       - run: npm run typecheck

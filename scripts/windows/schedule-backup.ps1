@@ -1,8 +1,8 @@
 # Programa el respaldo diario en el Programador de tareas de Windows.
 #
-#   .\scripts\schedule-backup.ps1                            # todos los dias a las 20:00
-#   .\scripts\schedule-backup.ps1 -At 13:30 -CopyTo E:\tendio
-#   .\scripts\schedule-backup.ps1 -Remove                    # deja de respaldar solo
+#   .\scripts\windows\schedule-backup.ps1                            # todos los dias a las 20:00
+#   .\scripts\windows\schedule-backup.ps1 -At 13:30 -CopyTo E:\tendio
+#   .\scripts\windows\schedule-backup.ps1 -Remove                    # deja de respaldar solo
 #
 # -CopyTo guarda BACKUP_COPY_DIR en .env: conviene una carpeta fuera de este disco.
 param(
@@ -19,7 +19,7 @@ if ($Remove) {
     return
 }
 
-$backend = Split-Path -Parent $PSScriptRoot
+$backend = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $node = (Get-Command node).Source
 
 if ($CopyTo) {
@@ -32,7 +32,7 @@ if ($CopyTo) {
     [IO.File]::WriteAllLines($envFile, [string[]]$lines)
 }
 
-$action = New-ScheduledTaskAction -Execute $node -Argument 'scripts\db-tools.js backup' -WorkingDirectory $backend
+$action = New-ScheduledTaskAction -Execute $node -Argument 'scripts\db\db-tools.js backup' -WorkingDirectory $backend
 $trigger = New-ScheduledTaskTrigger -Daily -At $At
 # Si el equipo estaba apagado a esa hora, se ejecuta al volver a encenderlo.
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries

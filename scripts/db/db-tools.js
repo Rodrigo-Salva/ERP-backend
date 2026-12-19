@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /* Respaldo, restauración y verificación de PostgreSQL con pg_dump/pg_restore.
  *
- *   node scripts/db-tools.js backup              # crea backups/erp-<base>-<fecha>.dump
- *   node scripts/db-tools.js restore <archivo>   # restaura en RESTORE_DATABASE_URL
- *   node scripts/db-tools.js verify              # respalda, restaura en una base temporal y compara
+ *   node scripts/db/db-tools.js backup              # crea backups/erp-<base>-<fecha>.dump
+ *   node scripts/db/db-tools.js restore <archivo>   # restaura en RESTORE_DATABASE_URL
+ *   node scripts/db/db-tools.js verify              # respalda, restaura en una base temporal y compara
  *
  * Variables: DATABASE_URL (origen), RESTORE_DATABASE_URL (destino explícito de restore),
  * BACKUP_DIR (por defecto backups/), BACKUP_RETENTION (copias a conservar; 14),
@@ -24,12 +24,12 @@ const {
 const { join, resolve } = require('node:path');
 
 try {
-  require('dotenv').config({ path: resolve(__dirname, '../.env'), quiet: true });
+  require('dotenv').config({ path: resolve(__dirname, '../../.env'), quiet: true });
 } catch {
   /* dotenv es opcional si las variables ya están definidas */
 }
 
-const backupDirectory = () => resolve(process.env.BACKUP_DIR ?? join(__dirname, '../backups'));
+const backupDirectory = () => resolve(process.env.BACKUP_DIR ?? join(__dirname, '../../backups'));
 // El respaldo programado no tiene consola a la vista: el resultado queda en este archivo.
 const log = (message) => {
   try {
@@ -161,4 +161,4 @@ else if (command === 'restore') {
     fail('El destino es la base de origen. Define CONFIRM_OVERWRITE=yes para sobrescribirla.');
   restore(resolve(argument), target);
   process.stdout.write(`Restaurado en ${target.database}.\n`);
-} else fail('Uso: node scripts/db-tools.js backup | restore <archivo> | verify');
+} else fail('Uso: node scripts/db/db-tools.js backup | restore <archivo> | verify');

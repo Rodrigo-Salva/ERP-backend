@@ -10,24 +10,24 @@
   "packageManager": "npm@11.6.1",
   "scripts": {
     "start": "node dist/main.js",
-    "start:dev": "nest start --watch --config config/nest-cli.json",
-    "build": "nest build --config config/nest-cli.json",
+    "start:dev": "nest start --watch --config config/nest/nest-cli.json",
+    "build": "nest build --config config/nest/nest-cli.json",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --config config/eslint.config.js --max-warnings=0",
     "format": "prettier --write src test config package.json tsconfig.json --ignore-path .gitignore",
     "format:check": "prettier --check src test config package.json tsconfig.json --ignore-path .gitignore",
-    "test": "jest --config config/jest.config.js --runInBand",
-    "test:integration": "jest --config config/jest.integration.config.js --runInBand",
-    "prisma:generate": "prisma generate --config config/prisma.config.ts",
-    "prisma:validate": "prisma validate --config config/prisma.config.ts",
-    "db:migrate": "prisma migrate dev --config config/prisma.config.ts",
-    "db:deploy": "prisma migrate deploy --config config/prisma.config.ts",
-    "db:deploy:test": "prisma migrate deploy --config config/prisma.test.config.ts",
-    "db:status": "prisma migrate status --config config/prisma.config.ts",
+    "test": "jest --config config/jest/jest.config.js --runInBand",
+    "test:integration": "jest --config config/jest/jest.integration.config.js --runInBand",
+    "prisma:generate": "prisma generate --config config/prisma/prisma.config.ts",
+    "prisma:validate": "prisma validate --config config/prisma/prisma.config.ts",
+    "db:migrate": "prisma migrate dev --config config/prisma/prisma.config.ts",
+    "db:deploy": "prisma migrate deploy --config config/prisma/prisma.config.ts",
+    "db:deploy:test": "prisma migrate deploy --config config/prisma/prisma.test.config.ts",
+    "db:status": "prisma migrate status --config config/prisma/prisma.config.ts",
     "db:seed": "npm run build && node dist/cli/seed-demo.js",
-    "db:backup": "node scripts/db-tools.js backup",
-    "db:restore": "node scripts/db-tools.js restore",
-    "db:backup:verify": "node scripts/db-tools.js verify"
+    "db:backup": "node scripts/db/db-tools.js backup",
+    "db:restore": "node scripts/db/db-tools.js restore",
+    "db:backup:verify": "node scripts/db/db-tools.js verify"
   },
   "prettier": {
     "singleQuote": true,
@@ -47,7 +47,7 @@
     "dotenv": "^17.2.3",
     "exceljs": "4.4.0",
     "helmet": "^8.1.0",
-    "nodemailer": "7.0.13",
+    "nodemailer": "10.6.8",
     "pg": "^8.16.3",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
@@ -72,5 +72,12 @@
     "ts-jest": "^29.4.5",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.0"
+  },
+  "overrides": {
+    "multer": "2.5.0",
+    "effect": "3.22.6",
+    "js-yaml": "5.6.1",
+    "unzipper": "0.12.5",
+    "uuid": "11.1.1"
   }
 }
