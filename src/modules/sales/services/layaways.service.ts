@@ -175,12 +175,15 @@ export class LayawaysService {
             actorId: actor.userId,
             note: body.note,
             dueDate: body.dueDate ? new Date(body.dueDate) : null,
+            delivery: Boolean(body.delivery),
+            address: body.delivery?.address ?? null,
             // Lo necesario para volver a armar el carrito al entregar.
             lines: json<Prisma.InputJsonValue>(
               body.lines.map((line, index) => ({
                 variantId: line.variantId,
                 presentationId: line.presentationId ?? null,
                 quantity: line.quantity,
+                factor: priced[index]!.factor.toString(),
                 discountRate: line.discountRate,
                 sku: priced[index]!.sku,
                 name: priced[index]!.name,
@@ -262,6 +265,31 @@ export class LayawaysService {
         return payment;
       },
       { branchId: found.branchId, idempotent: true, key },
+    );
+  }
+
+  /** Marca el pedido a domicilio como "en camino". */
+  dispatch(actor: Actor, id: string) {
+    return this.domain.run(
+      actor,
+      'sell',
+      'layaway.dispatch',
+      { id },
+      async (tx) => {
+        const found = await tx.layaway.findFirst({
+          where: { id, organizationId: actor.organizationId },
+        });
+        if (!found) throw new NotFoundException('Pedido no encontrado');
+        if (!found.delivery || found.status !== 'OPEN')
+          throw new ConflictException('Solo un pedido a domicilio abierto');
+        if (found.onTheWayAt) return found;
+        const updated = await tx.layaway.update({
+          where: { id },
+          data: { onTheWayAt: new Date() },
+        });
+        await this.domain.audit(tx, actor, 'layaway.dispatched', id);
+        return updated;
+      },
     );
   }
 

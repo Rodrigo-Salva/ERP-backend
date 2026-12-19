@@ -68,6 +68,15 @@ export class LayawaysController {
     return this.layaways.deposit(actor(req, org), id, body, key);
   }
 
+  @Post(':id/dispatch')
+  dispatch(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.layaways.dispatch(actor(req, org), id);
+  }
+
   @Post(':id/cancel')
   @InputDocs(layawayCancelSchema)
   @ApiHeader({ name: 'Idempotency-Key', required: true })

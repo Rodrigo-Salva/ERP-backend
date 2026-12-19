@@ -11,6 +11,11 @@ export const layawaySchema = z
     note: z.string().trim().max(300).optional(),
     /** Día en que se espera que lo recoja (AAAA-MM-DD). */
     dueDate: z.iso.date().optional(),
+    /** Pedido a domicilio: dirección de entrega. */
+    delivery: z
+      .object({ address: z.string().trim().min(5).max(300) })
+      .strict()
+      .optional(),
     lines: saleSchema.shape.lines,
     deposit: z.object({ methodId: uuid, amount }).strict().optional(),
   })
