@@ -86,6 +86,8 @@ model Customer {
   organization   Organization      @relation("Customer_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_organizationId_fkey")
   sale_customer  Sale[]            @relation("Sale_customer_fkey")
   creditLimit    Decimal?          @db.Decimal(18, 4)
+  discountRate   Decimal           @default(0) @db.Decimal(5, 2)
+  wholesale      Boolean           @default(false)
   payments       CustomerPayment[] @relation("CustomerPayment_customer_fkey")
   quotes         Quote[]           @relation("Quote_customer_fkey")
   layaways       Layaway[]         @relation("Layaway_customer_fkey")
