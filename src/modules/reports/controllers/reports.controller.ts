@@ -22,6 +22,7 @@ import { AuthenticatedRequest } from '../../../common/auth/authenticated-request
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
 import { ProductInsightsService } from '../services/product-insights.service';
+import { NotificationsService } from '../services/notifications.service';
 import { MonthlyResultsService } from '../services/monthly-results.service';
 import { SalesInsightsService } from '../services/sales-insights.service';
 import { ReportExportService } from '../services/report-export.service';
@@ -62,7 +63,16 @@ export class ReportsController {
     private readonly insights: ProductInsightsService,
     private readonly salesInsights: SalesInsightsService,
     private readonly monthly: MonthlyResultsService,
+    private readonly notifications: NotificationsService,
   ) {}
+
+  @Get('notifications')
+  notices(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+  ) {
+    return this.notifications.notices(actor(req, org));
+  }
 
   @Get('monthly-results')
   monthlyResults(
