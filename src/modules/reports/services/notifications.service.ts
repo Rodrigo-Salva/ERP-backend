@@ -3,7 +3,14 @@ import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { ExpiryService } from '../../inventory/services/expiry.service';
 
 export interface Notice {
-  kind: 'LOW_STOCK' | 'EXPIRED' | 'EXPIRING' | 'OVERDUE_DEBT' | 'OPEN_CASH';
+  kind:
+    | 'LOW_STOCK'
+    | 'EXPIRED'
+    | 'EXPIRING'
+    | 'OVERDUE_DEBT'
+    | 'OPEN_CASH'
+    | 'BELOW_COST'
+    | 'COST_RISE';
   severity: 'info' | 'warning' | 'danger';
   count: number;
   /** Pantalla donde se resuelve. */
@@ -28,7 +35,7 @@ export class NotificationsService {
         where: { id: org },
         select: { timeZone: true },
       });
-    const [low, expiring, overdue, open] = await Promise.all([
+    const [low, expiring, overdue, open, belowCost, rises] = await Promise.all([
       this.domain.db.$queryRaw<Array<{ n: number }>>`
         SELECT COUNT(DISTINCT b."variantId")::int AS n
         FROM "InventoryBalance" b
@@ -55,6 +62,23 @@ export class NotificationsService {
         WHERE c."organizationId"=${org}::uuid AND c."branchId"=ANY(${branches}::uuid[])
           AND c."closedAt" IS NULL
           AND c."createdAt" < date_trunc('day', now() AT TIME ZONE ${tz}) AT TIME ZONE ${tz}`,
+      manager
+        ? this.domain.db.$queryRaw<Array<{ n: number }>>`
+        SELECT COUNT(*)::int AS n FROM "ProductVariant" v
+        JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId"
+        WHERE v."organizationId"=${org}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
+          AND v.cost > 0 AND v.price < v.cost`
+        : null,
+      manager
+        ? this.domain.db.$queryRaw<Array<{ n: number }>>`
+        SELECT COUNT(DISTINCT "variantId")::int AS n FROM (
+          SELECT m."variantId", m."unitCost", m."createdAt",
+            LAG(m."unitCost") OVER (PARTITION BY m."variantId" ORDER BY m."createdAt") AS previous
+          FROM "InventoryMovement" m
+          WHERE m."organizationId"=${org}::uuid AND m.kind='PURCHASE' AND m.delta > 0
+        ) t WHERE "createdAt" >= now() - interval '30 days'
+          AND previous > 0 AND "unitCost" > previous * 1.10`
+        : null,
     ]);
     const expired = expiring?.items.filter((i) => i.expired).length ?? 0;
     const soon = (expiring?.items.length ?? 0) - expired;
@@ -83,6 +107,18 @@ export class NotificationsService {
         severity: 'danger',
         count: open[0]?.n ?? 0,
         path: 'cash',
+      },
+      {
+        kind: 'BELOW_COST',
+        severity: 'danger',
+        count: belowCost?.[0]?.n ?? 0,
+        path: 'products',
+      },
+      {
+        kind: 'COST_RISE',
+        severity: 'warning',
+        count: rises?.[0]?.n ?? 0,
+        path: 'purchases',
       },
     ];
     return { items: items.filter((i) => i.count > 0) };
