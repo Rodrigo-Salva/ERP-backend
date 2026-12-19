@@ -56,17 +56,17 @@ model IdempotencyRecord {
 }
 
 model Supplier {
-  id                     String          @id @default(uuid()) @db.Uuid
-  organizationId         String          @db.Uuid
-  name                   String          @db.VarChar(160)
-  email                  String?         @db.VarChar(254)
-  phone                  String?         @db.VarChar(40)
-  address                String?         @db.VarChar(300)
-  archivedAt             DateTime?       @db.Timestamptz(3)
-  createdAt              DateTime        @default(now()) @db.Timestamptz(3)
-  updatedAt              DateTime        @updatedAt @db.Timestamptz(3)
-  organization           Organization    @relation("Supplier_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Supplier_organizationId_fkey")
-  purchaseOrder_supplier PurchaseOrder[] @relation("PurchaseOrder_supplier_fkey")
+  id                     String            @id @default(uuid()) @db.Uuid
+  organizationId         String            @db.Uuid
+  name                   String            @db.VarChar(160)
+  email                  String?           @db.VarChar(254)
+  phone                  String?           @db.VarChar(40)
+  address                String?           @db.VarChar(300)
+  archivedAt             DateTime?         @db.Timestamptz(3)
+  createdAt              DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime          @updatedAt @db.Timestamptz(3)
+  organization           Organization      @relation("Supplier_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Supplier_organizationId_fkey")
+  purchaseOrder_supplier PurchaseOrder[]   @relation("PurchaseOrder_supplier_fkey")
   payments               SupplierPayment[] @relation("SupplierPayment_supplier_fkey")
 
   @@unique([organizationId, id])
@@ -74,25 +74,29 @@ model Supplier {
 }
 
 model Customer {
-  id             String            @id @default(uuid()) @db.Uuid
-  organizationId String            @db.Uuid
-  name           String            @db.VarChar(160)
-  email          String?           @db.VarChar(254)
-  phone          String?           @db.VarChar(40)
-  consentAt      DateTime          @db.Timestamptz(3)
-  archivedAt     DateTime?         @db.Timestamptz(3)
-  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
-  organization   Organization      @relation("Customer_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_organizationId_fkey")
-  sale_customer  Sale[]            @relation("Sale_customer_fkey")
-  creditLimit    Decimal?          @db.Decimal(18, 4)
-  discountRate   Decimal           @default(0) @db.Decimal(5, 2)
-  wholesale      Boolean           @default(false)
-  payments       CustomerPayment[] @relation("CustomerPayment_customer_fkey")
-  quotes         Quote[]           @relation("Quote_customer_fkey")
-  layaways       Layaway[]         @relation("Layaway_customer_fkey")
-  groupId        String?           @db.Uuid
-  group          CustomerGroup?    @relation("Customer_group_fkey", fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_group_fkey")
+  paymentPlans          PaymentPlan[]          @relation("PaymentPlan_customer_fkey")
+  id                    String                 @id @default(uuid()) @db.Uuid
+  organizationId        String                 @db.Uuid
+  name                  String                 @db.VarChar(160)
+  email                 String?                @db.VarChar(254)
+  phone                 String?                @db.VarChar(40)
+  consentAt             DateTime               @db.Timestamptz(3)
+  archivedAt            DateTime?              @db.Timestamptz(3)
+  createdAt             DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime               @updatedAt @db.Timestamptz(3)
+  organization          Organization           @relation("Customer_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_organizationId_fkey")
+  sale_customer         Sale[]                 @relation("Sale_customer_fkey")
+  creditLimit           Decimal?               @db.Decimal(18, 4)
+  discountRate          Decimal                @default(0) @db.Decimal(5, 2)
+  wholesale             Boolean                @default(false)
+  payments              CustomerPayment[]      @relation("CustomerPayment_customer_fkey")
+  quotes                Quote[]                @relation("Quote_customer_fkey")
+  layaways              Layaway[]              @relation("Layaway_customer_fkey")
+  groupId               String?                @db.Uuid
+  whatsappOptIn         Boolean                @default(false)
+  birthday              DateTime?              @db.Date
+  whatsappNotifications WhatsappNotification[] @relation("WhatsappNotification_customer_fkey")
+  group                 CustomerGroup?         @relation("Customer_group_fkey", fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_group_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, name])
@@ -198,45 +202,45 @@ model ComboItem {
 }
 
 model Layaway {
-  id             String            @id @default(uuid()) @db.Uuid
-  organizationId String            @db.Uuid
-  branchId       String            @db.Uuid
-  warehouseId    String            @db.Uuid
-  customerId     String            @db.Uuid
-  actorId        String            @db.Uuid
-  status         String            @default("OPEN") @db.VarChar(12)
-  note           String?           @db.VarChar(300)
-  dueDate        DateTime?         @db.Date
-  address        String?           @db.VarChar(300)
-  delivery       Boolean           @default(false)
-  onTheWayAt     DateTime?         @db.Timestamptz(3)
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  branchId       String           @db.Uuid
+  warehouseId    String           @db.Uuid
+  customerId     String           @db.Uuid
+  actorId        String           @db.Uuid
+  status         String           @default("OPEN") @db.VarChar(12)
+  note           String?          @db.VarChar(300)
+  dueDate        DateTime?        @db.Date
+  address        String?          @db.VarChar(300)
+  delivery       Boolean          @default(false)
+  onTheWayAt     DateTime?        @db.Timestamptz(3)
   lines          Json
-  total          Decimal           @db.Decimal(18, 4)
-  saleId         String?           @db.Uuid
-  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
-  branch         Branch            @relation("Layaway_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_branch_fkey")
-  customer       Customer          @relation("Layaway_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_customer_fkey")
-  actor          User              @relation("Layaway_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_actorId_fkey")
-  payments       LayawayPayment[]  @relation("LayawayPayment_layaway_fkey")
+  total          Decimal          @db.Decimal(18, 4)
+  saleId         String?          @db.Uuid
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
+  branch         Branch           @relation("Layaway_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_branch_fkey")
+  customer       Customer         @relation("Layaway_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_customer_fkey")
+  actor          User             @relation("Layaway_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_actorId_fkey")
+  payments       LayawayPayment[] @relation("LayawayPayment_layaway_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, status])
 }
 
 model LayawayPayment {
-  id             String         @id @default(uuid()) @db.Uuid
-  organizationId String         @db.Uuid
-  layawayId      String         @db.Uuid
-  cashSessionId  String?        @db.Uuid
-  methodId       String         @db.Uuid
-  methodName     String         @db.VarChar(80)
-  actorId        String         @db.Uuid
-  amount         Decimal        @db.Decimal(18, 4)
-  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
-  layaway        Layaway        @relation("LayawayPayment_layaway_fkey", fields: [organizationId, layawayId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_layaway_fkey")
-  method         PaymentMethod  @relation("LayawayPayment_method_fkey", fields: [organizationId, methodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_method_fkey")
-  actor          User           @relation("LayawayPayment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_actorId_fkey")
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  layawayId      String        @db.Uuid
+  cashSessionId  String?       @db.Uuid
+  methodId       String        @db.Uuid
+  methodName     String        @db.VarChar(80)
+  actorId        String        @db.Uuid
+  amount         Decimal       @db.Decimal(18, 4)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  layaway        Layaway       @relation("LayawayPayment_layaway_fkey", fields: [organizationId, layawayId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_layaway_fkey")
+  method         PaymentMethod @relation("LayawayPayment_method_fkey", fields: [organizationId, methodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_method_fkey")
+  actor          User          @relation("LayawayPayment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "LayawayPayment_actorId_fkey")
 
   @@index([organizationId, layawayId])
 }
@@ -394,6 +398,7 @@ model PaymentMethod {
   code              String            @db.VarChar(30)
   name              String            @db.VarChar(80)
   isCash            Boolean           @default(false)
+  requiresReference Boolean           @default(false)
   archivedAt        DateTime?         @db.Timestamptz(3)
   organization      Organization      @relation("PaymentMethod_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PaymentMethod_organizationId_fkey")
   payment_method    Payment[]         @relation("Payment_method_fkey")
@@ -406,12 +411,12 @@ model PaymentMethod {
 }
 
 model ExpenseCategory {
-  id               String       @id @default(uuid()) @db.Uuid
-  organizationId   String       @db.Uuid
-  name             String       @db.VarChar(100)
-  archivedAt       DateTime?    @db.Timestamptz(3)
-  organization     Organization @relation("ExpenseCategory_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ExpenseCategory_organizationId_fkey")
-  expense_category Expense[]    @relation("Expense_category_fkey")
+  id                String             @id @default(uuid()) @db.Uuid
+  organizationId    String             @db.Uuid
+  name              String             @db.VarChar(100)
+  archivedAt        DateTime?          @db.Timestamptz(3)
+  organization      Organization       @relation("ExpenseCategory_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ExpenseCategory_organizationId_fkey")
+  expense_category  Expense[]          @relation("Expense_category_fkey")
   recurringExpenses RecurringExpense[] @relation("RecurringExpense_category_fkey")
 
   @@unique([organizationId, id])
@@ -479,6 +484,8 @@ model CashMovement {
 }
 
 model Sale {
+  couponId        String?      @db.Uuid
+  coupon          Coupon?      @relation("Sale_coupon_fkey", fields: [organizationId, couponId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_coupon_fkey")
   id              String       @id @default(uuid()) @db.Uuid
   organizationId  String       @db.Uuid
   branchId        String       @db.Uuid
@@ -546,6 +553,7 @@ model Payment {
   methodId       String        @db.Uuid
   methodName     String        @db.VarChar(80)
   isCash         Boolean
+  reference      String?       @db.VarChar(60)
   amount         Decimal       @db.Decimal(18, 4)
   sale           Sale          @relation(fields: [organizationId, saleId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
   method         PaymentMethod @relation("Payment_method_fkey", fields: [organizationId, methodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Payment_method_fkey")
@@ -620,15 +628,90 @@ model CustomerGroup {
   @@unique([organizationId, name])
 }
 
+model WhatsappNotification {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  customerId     String?   @db.Uuid
+  kind           String    @db.VarChar(20)
+  reference      String    @db.VarChar(100)
+  status         String    @db.VarChar(8)
+  error          String?   @db.VarChar(200)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  customer       Customer? @relation("WhatsappNotification_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "WhatsappNotification_customer_fkey")
+
+  @@unique([organizationId, reference])
+  @@index([organizationId, customerId, kind, createdAt], map: "WhatsappNotification_customer_kind_idx")
+}
+
+model CatalogOrder {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  customerName   String       @db.VarChar(120)
+  phone          String       @db.VarChar(40)
+  note           String?      @db.VarChar(300)
+  lines          Json
+  total          Decimal      @db.Decimal(18, 4)
+  status         String       @default("PENDING") @db.VarChar(10)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  decidedAt      DateTime?    @db.Timestamptz(3)
+  decidedBy      String?      @db.Uuid
+  organization   Organization @relation("CatalogOrder_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "CatalogOrder_organizationId_fkey")
+  decider        User?        @relation("CatalogOrder_decidedBy_fkey", fields: [decidedBy], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "CatalogOrder_decidedBy_fkey")
+
+  @@unique([organizationId, id])
+  @@index([organizationId, status, createdAt])
+}
+
+model Coupon {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  code           String       @db.VarChar(30)
+  percent        Decimal      @db.Decimal(5, 2)
+  validFrom      DateTime?    @db.Date
+  validUntil     DateTime?    @db.Date
+  maxUses        Int?
+  uses           Int          @default(0)
+  archivedAt     DateTime?    @db.Timestamptz(3)
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  organization   Organization @relation("Coupon_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Coupon_organizationId_fkey")
+  sales          Sale[]       @relation("Sale_coupon_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, code])
+}
+
+model PaymentPlan {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  customerId     String    @db.Uuid
+  installments   Json
+  createdBy      String    @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  archivedAt     DateTime? @db.Timestamptz(3)
+  customer       Customer  @relation("PaymentPlan_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PaymentPlan_customer_fkey")
+  author         User      @relation("PaymentPlan_createdBy_fkey", fields: [createdBy], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PaymentPlan_createdBy_fkey")
+
+  @@unique([organizationId, id])
+  @@index([organizationId, customerId])
+}
+
 model Organization {
-  customerGroups CustomerGroup[] @relation("CustomerGroup_organizationId_fkey")
-  combos Combo[] @relation("Combo_organizationId_fkey")
+  coupons                        Coupon[]            @relation("Coupon_organizationId_fkey")
+  catalogOrders                  CatalogOrder[]      @relation("CatalogOrder_organizationId_fkey")
+  customerGroups                 CustomerGroup[]     @relation("CustomerGroup_organizationId_fkey")
+  combos                         Combo[]             @relation("Combo_organizationId_fkey")
   moneyPrecision                 Int                 @default(2)
   taxRate                        Decimal             @default(0) @db.Decimal(7, 4)
   taxIncluded                    Boolean             @default(false)
   discountLimit                  Decimal             @default(0) @db.Decimal(7, 4)
   loyaltyRate                    Decimal             @default(0) @db.Decimal(5, 2)
   dailyGoal                      Decimal?            @db.Decimal(18, 4)
+  catalogSlug                    String?             @unique @db.VarChar(40)
+  whatsappOrderUpdates           Boolean             @default(false)
+  whatsappDebtReminders          Boolean             @default(false)
+  whatsappReceipts               Boolean             @default(false)
+  whatsappOwnerAlerts            Boolean             @default(false)
+  whatsappOwnerPhone             String?             @db.VarChar(40)
   allowNegativeStock             Boolean             @default(false)
   receiptPrefix                  String              @default("V") @db.VarChar(12)
   id                             String              @id @default(uuid()) @db.Uuid
@@ -655,7 +738,7 @@ model Organization {
 }
 
 model Branch {
-  layaways Layaway[] @relation("Layaway_branch_fkey")
+  layaways                           Layaway[]          @relation("Layaway_branch_fkey")
   id                                 String             @id @default(uuid()) @db.Uuid
   organizationId                     String             @db.Uuid
   name                               String             @db.VarChar(160)
@@ -673,7 +756,7 @@ model Branch {
   cashSession_branch                 CashSession[]      @relation("CashSession_branch_fkey")
   expense_branch                     Expense[]          @relation("Expense_branch_fkey")
   quotes                             Quote[]            @relation("Quote_branch_fkey")
-  recurringExpenses RecurringExpense[] @relation("RecurringExpense_branch_fkey")
+  recurringExpenses                  RecurringExpense[] @relation("RecurringExpense_branch_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, code])
@@ -727,9 +810,15 @@ enum Role {
 }
 
 model User {
-  layaways Layaway[] @relation("Layaway_actorId_fkey")
-  layawayPayments LayawayPayment[] @relation("LayawayPayment_actorId_fkey")
-  priceChanges PriceChange[] @relation("PriceChange_actorId_fkey")
+  paymentPlans            PaymentPlan[]       @relation("PaymentPlan_createdBy_fkey")
+  totpSecret              String?             @db.VarChar(255)
+  totpEnabledAt           DateTime?           @db.Timestamptz(3)
+  totpLastStep            Int?
+  totpRecoveryHashes      String[]            @default([])
+  decidedCatalogOrders    CatalogOrder[]      @relation("CatalogOrder_decidedBy_fkey")
+  layaways                Layaway[]           @relation("Layaway_actorId_fkey")
+  layawayPayments         LayawayPayment[]    @relation("LayawayPayment_actorId_fkey")
+  priceChanges            PriceChange[]       @relation("PriceChange_actorId_fkey")
   id                      String              @id @default(uuid()) @db.Uuid
   email                   String              @unique @db.VarChar(254)
   name                    String              @db.VarChar(120)
@@ -755,8 +844,8 @@ model User {
   expense_actor           Expense[]           @relation("Expense_actorId_fkey")
   customerPayment_actor   CustomerPayment[]   @relation("CustomerPayment_actorId_fkey")
   quote_actor             Quote[]             @relation("Quote_actorId_fkey")
-  supplierPayments SupplierPayment[] @relation("SupplierPayment_actorId_fkey")
-  purchaseReturns  PurchaseReturn[] @relation("PurchaseReturn_actorId_fkey")
+  supplierPayments        SupplierPayment[]   @relation("SupplierPayment_actorId_fkey")
+  purchaseReturns         PurchaseReturn[]    @relation("PurchaseReturn_actorId_fkey")
 }
 
 model Membership {
@@ -878,14 +967,14 @@ model ProductVariant {
   presentations             ProductPresentation[] @relation("ProductPresentation_variant_fkey")
   wholesalePrice            Decimal?              @db.Decimal(18, 4)
   wholesaleMinQty           Decimal?              @db.Decimal(18, 3)
-  promoPrice Decimal? @db.Decimal(18, 4)
-  promoQty   Decimal? @db.Decimal(18, 3)
+  promoPrice                Decimal?              @db.Decimal(18, 4)
+  promoQty                  Decimal?              @db.Decimal(18, 3)
 
   // Un índice parcial en la migración permite como máximo una variante predeterminada.
-  favorite Boolean @default(false)
+  favorite      Boolean       @default(false)
   expiryBatches ExpiryBatch[] @relation("ExpiryBatch_variant_fkey")
-  priceChanges PriceChange[] @relation("PriceChange_variant_fkey")
-  comboItems ComboItem[] @relation("ComboItem_variant_fkey")
+  priceChanges  PriceChange[] @relation("PriceChange_variant_fkey")
+  comboItems    ComboItem[]   @relation("ComboItem_variant_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, sku])
