@@ -1,4 +1,4 @@
-import { validateEnvironment } from '../src/config/environment';
+import { validateEnvironment } from '../../src/config/environment';
 
 describe('Configuración de entorno', () => {
   const valid = {

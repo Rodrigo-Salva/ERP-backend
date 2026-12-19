@@ -2,11 +2,11 @@ import { ConfigService } from '@nestjs/config';
 import { config } from 'dotenv';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import { Environment } from '../src/config/environment';
-import { PrismaService } from '../src/database/prisma.service';
-import { HealthController } from '../src/modules/health/controllers/health.controller';
+import { Environment } from '../../src/config/environment';
+import { PrismaService } from '../../src/database/prisma.service';
+import { HealthController } from '../../src/modules/health/controllers/health.controller';
 
-config({ path: resolve(__dirname, '../.env'), quiet: true });
+config({ path: resolve(__dirname, '../../.env'), quiet: true });
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl)
   throw new Error(

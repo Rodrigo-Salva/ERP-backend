@@ -7,16 +7,16 @@ import { Server } from 'node:http';
 import { resolve } from 'node:path';
 import ExcelJS from 'exceljs';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { Environment } from '../src/config/environment';
-import { configureApp } from '../src/configure-app';
-import { PrismaService } from '../src/database/prisma.service';
-import { Role } from '../src/generated/prisma/client';
-import { AuthService } from '../src/modules/auth/services/auth.service';
-import { PasswordService } from '../src/modules/auth/services/password.service';
-import { cleanupTestData } from './cleanup';
+import { AppModule } from '../../src/app.module';
+import { Environment } from '../../src/config/environment';
+import { configureApp } from '../../src/configure-app';
+import { PrismaService } from '../../src/database/prisma.service';
+import { Role } from '../../src/generated/prisma/client';
+import { AuthService } from '../../src/modules/auth/services/auth.service';
+import { PasswordService } from '../../src/modules/auth/services/password.service';
+import { cleanupTestData } from '../support/cleanup';
 
-config({ path: resolve(__dirname, '../.env'), quiet: true });
+config({ path: resolve(__dirname, '../../.env'), quiet: true });
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test'))
   throw new Error(

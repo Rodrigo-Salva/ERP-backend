@@ -1,11 +1,11 @@
-import { Prisma } from '../src/generated/prisma/client';
+import { Prisma } from '../../src/generated/prisma/client';
 import {
   lineTotals,
   returnPart,
-} from '../src/modules/sales/domain/calculations';
-import { comboDiscounts } from '../src/modules/sales/domain/combos';
-import { dayBounds, dayRange } from '../src/common/domain/time';
-import { csv } from '../src/modules/reports/exports/csv';
+} from '../../src/modules/sales/domain/calculations';
+import { comboDiscounts } from '../../src/modules/sales/domain/combos';
+import { dayBounds, dayRange } from '../../src/common/domain/time';
+import { csv } from '../../src/modules/reports/exports/csv';
 
 const D = (value: string | number) => new Prisma.Decimal(value);
 const show = (totals: ReturnType<typeof lineTotals>) =>

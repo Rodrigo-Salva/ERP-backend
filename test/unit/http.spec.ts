@@ -2,12 +2,12 @@ import { Body, Controller, Get, INestApplication, Post } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Server } from 'node:http';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { configureApp } from '../src/configure-app';
-import { PrismaService } from '../src/database/prisma.service';
+import { AppModule } from '../../src/app.module';
+import { configureApp } from '../../src/configure-app';
+import { PrismaService } from '../../src/database/prisma.service';
 import { z } from 'zod';
-import { Public } from '../src/common/auth/authenticated-request';
-import { InputPipe } from '../src/common/domain/input';
+import { Public } from '../../src/common/auth/authenticated-request';
+import { InputPipe } from '../../src/common/domain/input';
 
 const exampleSchema = z.object({ name: z.string().min(2) }).strict();
 type Example = z.infer<typeof exampleSchema>;

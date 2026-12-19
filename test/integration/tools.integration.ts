@@ -1,4 +1,4 @@
-import { ean13Check } from '../src/modules/catalog/services/internal-barcodes.service';
+import { ean13Check } from '../../src/modules/catalog/services/internal-barcodes.service';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -7,15 +7,15 @@ import { randomUUID } from 'node:crypto';
 import { Server } from 'node:http';
 import { resolve } from 'node:path';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { Environment } from '../src/config/environment';
-import { configureApp } from '../src/configure-app';
-import { PrismaService } from '../src/database/prisma.service';
-import { AuthService } from '../src/modules/auth/services/auth.service';
-import { MaintenanceService } from '../src/modules/auth/services/maintenance.service';
-import { cleanupTestData } from './cleanup';
+import { AppModule } from '../../src/app.module';
+import { Environment } from '../../src/config/environment';
+import { configureApp } from '../../src/configure-app';
+import { PrismaService } from '../../src/database/prisma.service';
+import { AuthService } from '../../src/modules/auth/services/auth.service';
+import { MaintenanceService } from '../../src/modules/auth/services/maintenance.service';
+import { cleanupTestData } from '../support/cleanup';
 
-config({ path: resolve(__dirname, '../.env'), quiet: true });
+config({ path: resolve(__dirname, '../../.env'), quiet: true });
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test'))
   throw new Error(
@@ -1620,6 +1620,38 @@ describe('Importación, ganancia y sugerencia de compra', () => {
         (g) => g.name,
       ),
     ).toContain('Empleados');
+  });
+
+  it('comparte un catálogo público solo cuando la tienda lo activa y sin datos internos', async () => {
+    await request(server).get('/api/v1/public/catalog/mi-tienda').expect(404);
+    await patch('settings', { catalogSlug: 'Mi Tienda' }).expect(400);
+    await patch('settings', { catalogSlug: 'mi-tienda' }).expect(200);
+    const response = await request(server)
+      .get('/api/v1/public/catalog/mi-tienda')
+      .expect(200); // sin sesión
+    const body = response.body as Body;
+    expect(body.name).toBeDefined();
+    const items = body.items as Body[];
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) {
+      expect(Object.keys(item).sort()).toEqual(
+        [
+          'category',
+          'description',
+          'id',
+          'imageVersion',
+          'inStock',
+          'name',
+          'price',
+        ].sort(),
+      );
+    }
+    expect(JSON.stringify(body)).not.toMatch(/"cost"|"sku"|"quantity"/);
+    await request(server)
+      .get(`/api/v1/public/catalog/mi-tienda/image/${randomUUID()}`)
+      .expect(404);
+    await patch('settings', { catalogSlug: null }).expect(200);
+    await request(server).get('/api/v1/public/catalog/mi-tienda').expect(404);
   });
 
   it('avisa lo que necesita atención: deudas viejas y cajas que quedaron abiertas', async () => {

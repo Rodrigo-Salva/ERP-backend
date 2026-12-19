@@ -7,21 +7,21 @@ import { readdir, readFile, rm } from 'node:fs/promises';
 import { Server } from 'node:http';
 import { resolve } from 'node:path';
 import request from 'supertest';
-import { AppModule } from '../src/app.module';
-import { Environment } from '../src/config/environment';
-import { configureApp } from '../src/configure-app';
-import { PrismaService } from '../src/database/prisma.service';
-import { AuthService } from '../src/modules/auth/services/auth.service';
-import { cleanupTestData } from './cleanup';
+import { AppModule } from '../../src/app.module';
+import { Environment } from '../../src/config/environment';
+import { configureApp } from '../../src/configure-app';
+import { PrismaService } from '../../src/database/prisma.service';
+import { AuthService } from '../../src/modules/auth/services/auth.service';
+import { cleanupTestData } from '../support/cleanup';
 
-config({ path: resolve(__dirname, '../.env'), quiet: true });
+config({ path: resolve(__dirname, '../../.env'), quiet: true });
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test'))
   throw new Error(
     'Configura TEST_DATABASE_URL con una base dedicada cuyo nombre termine en _test.',
   );
 
-const mailbox = resolve(__dirname, '../.local-mail');
+const mailbox = resolve(__dirname, '../../.local-mail');
 
 describe('Recuperación, invitaciones y permisos', () => {
   let app: INestApplication;

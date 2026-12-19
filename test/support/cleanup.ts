@@ -1,4 +1,4 @@
-import { PrismaService } from '../src/database/prisma.service';
+import { PrismaService } from '../../src/database/prisma.service';
 
 // Hijos antes que padres. Las tablas con triggers de inmutabilidad solo se
 // desprotegen dentro de esta transacción de limpieza de pruebas.
@@ -22,6 +22,7 @@ const organizationTables = [
   'Expense',
   'CashMovement',
   'Sale',
+  'Coupon',
   'CashSession',
   'CashRegister',
   'GoodsReceipt',
@@ -32,6 +33,9 @@ const organizationTables = [
   'InventoryBalance',
   'IdempotencyRecord',
   'DocumentCounter',
+  'WhatsappNotification',
+  'PaymentPlan',
+  'CatalogOrder',
   'Customer',
   'CustomerGroup',
   'Supplier',
