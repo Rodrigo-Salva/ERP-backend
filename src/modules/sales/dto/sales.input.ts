@@ -6,7 +6,7 @@ import {
   reason,
   uuid,
 } from '../../../common/domain/input';
-export const saleSchema = z
+const saleBase = z
   .object({
     warehouseId: uuid,
     cashSessionId: uuid,
@@ -26,13 +26,28 @@ export const saleSchema = z
       .max(100),
   })
   .strict();
-export const quoteSchema = saleSchema
+export const saleSchema = saleBase.extend({
+  /** Código de cupón: da su % de descuento en toda la venta. */
+  couponCode: z.string().trim().max(30).optional(),
+});
+export const quoteSchema = saleBase
   .omit({ cashSessionId: true })
   .extend({ validDays: z.number().int().min(1).max(90).default(7) });
 export type QuoteInput = z.infer<typeof quoteSchema>;
 export const confirmSchema = z
   .object({
-    payments: z.array(z.object({ methodId: uuid, amount }).strict()).max(10),
+    payments: z
+      .array(
+        z
+          .object({
+            methodId: uuid,
+            amount,
+            /** Número de operación, si el método lo exige. */
+            reference: z.string().trim().min(3).max(60).optional(),
+          })
+          .strict(),
+      )
+      .max(10),
     /** Lo que no cubran los pagos queda como deuda del cliente de la venta. */
     credit: z.boolean().optional(),
     /** Cuánto del saldo de puntos del cliente se usa en esta venta. */

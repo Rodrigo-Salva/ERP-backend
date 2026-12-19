@@ -474,7 +474,13 @@ export class CustomersService {
       'customer.save',
       body,
       async (tx, member) => {
-        const { consent, archived, ...data } = body as CustomerPatch;
+        const { consent, archived, birthday, ...rest } = body as CustomerPatch;
+        const data = {
+          ...rest,
+          ...(birthday !== undefined
+            ? { birthday: birthday ? new Date(birthday) : null }
+            : {}),
+        };
         if (
           (data.creditLimit !== undefined ||
             data.discountRate !== undefined ||

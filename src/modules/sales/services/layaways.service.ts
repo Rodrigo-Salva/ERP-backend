@@ -13,6 +13,7 @@ import {
   LayawayDepositInput,
   LayawayInput,
 } from '../dto/layaway.input';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { SalesService } from './sales.service';
 
 /** Separados: apartan lo que el cliente va a recoger, con un adelanto que entra a caja. */
@@ -22,6 +23,7 @@ export class LayawaysService {
     private readonly domain: DomainService,
     private readonly cash: CashService,
     private readonly sales: SalesService,
+    private readonly whatsapp: WhatsappNotifierService,
   ) {}
 
   /** Lo adelantado menos lo devuelto de cada separado. */
@@ -269,8 +271,8 @@ export class LayawaysService {
   }
 
   /** Marca el pedido a domicilio como "en camino". */
-  dispatch(actor: Actor, id: string) {
-    return this.domain.run(
+  async dispatch(actor: Actor, id: string) {
+    const updated = await this.domain.run(
       actor,
       'sell',
       'layaway.dispatch',
@@ -291,6 +293,9 @@ export class LayawaysService {
         return updated;
       },
     );
+    // Ya confirmado el despacho, se avisa al cliente (si la tienda y él lo aceptaron).
+    await this.whatsapp.orderOnTheWay(actor, id);
+    return updated;
   }
 
   async cancel(

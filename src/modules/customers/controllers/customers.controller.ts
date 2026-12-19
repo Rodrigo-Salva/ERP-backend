@@ -20,6 +20,8 @@ import {
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { CustomersService } from '../services/customers.service';
+import { PaymentPlansService } from '../services/payment-plans.service';
+import { PlanInput, planSchema } from '../dto/payment-plan.input';
 import {
   customerPatch,
   customerPaymentSchema,
@@ -37,7 +39,10 @@ import {
 @ApiBearerAuth()
 @Controller('organizations/:organizationId/customers')
 export class CustomersController {
-  constructor(private readonly customers: CustomersService) {}
+  constructor(
+    private readonly customers: CustomersService,
+    private readonly plans: PaymentPlansService,
+  ) {}
   @Get()
   list(
     @Req() req: AuthenticatedRequest,
@@ -78,6 +83,26 @@ export class CustomersController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.customers.profile(actor(req, org), id);
+  }
+
+  @Get(':id/payment-plan')
+  paymentPlan(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.plans.current(actor(req, org), id);
+  }
+
+  @Post(':id/payment-plan')
+  @InputDocs(planSchema)
+  createPaymentPlan(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(planSchema)) body: PlanInput,
+  ) {
+    return this.plans.create(actor(req, org), id, body);
   }
 
   @Get(':id/account')

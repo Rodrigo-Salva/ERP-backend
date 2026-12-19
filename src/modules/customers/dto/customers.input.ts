@@ -21,6 +21,10 @@ export const customerSchema = z
     wholesale: z.boolean().optional(),
     /** Grupo de clientes; sus beneficios se suman a los propios. */
     groupId: uuid.nullable().optional(),
+    /** El cliente aceptó recibir avisos por WhatsApp en su teléfono. */
+    whatsappOptIn: z.boolean().optional(),
+    /** Fecha de nacimiento, para el saludo de cumpleaños. */
+    birthday: z.iso.date().nullable().optional(),
   })
   .strict();
 export const customerPaymentSchema = z

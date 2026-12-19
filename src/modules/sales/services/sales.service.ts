@@ -13,10 +13,12 @@ import {
   Prisma,
 } from '../../../generated/prisma/client';
 import { InventoryService } from '../../inventory/services/inventory.service';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { CashService } from '../../cash/services/cash.service';
 import { comboDiscounts } from '../domain/combos';
 import { lineTotals } from '../domain/calculations';
 import { ConfirmInput, SaleInput } from '../dto/sales.input';
+import { CouponsService } from './coupons.service';
 import { CombosService } from './combos.service';
 import { includeSale, SaleDocumentsService } from './sale-documents.service';
 const escapeHtml = (text: unknown) =>
@@ -67,6 +69,8 @@ export class SalesService {
     private readonly cash: CashService,
     private readonly documents: SaleDocumentsService,
     private readonly combos: CombosService,
+    private readonly whatsapp: WhatsappNotifierService,
+    private readonly coupons: CouponsService,
   ) {}
   private checkDiscount(
     member: Membership,
@@ -106,6 +110,7 @@ export class SalesService {
     tx: Prisma.TransactionClient,
     organizationId: string,
     customerId?: string | null,
+    couponPercent?: Prisma.Decimal,
   ) {
     const customer = customerId
       ? await tx.customer.findFirst({
@@ -121,6 +126,7 @@ export class SalesService {
       discountRate: Prisma.Decimal.max(
         customer?.discountRate ?? 0,
         customer?.group?.discountRate ?? 0,
+        couponPercent ?? 0,
       ),
       wholesale: Boolean(customer?.wholesale || customer?.group?.wholesale),
     };
@@ -132,8 +138,14 @@ export class SalesService {
     input: SaleInput['lines'],
     settings: Organization,
     customerId?: string | null,
+    couponPercent?: Prisma.Decimal,
   ) {
-    const benefits = await this.benefits(tx, actor.organizationId, customerId);
+    const benefits = await this.benefits(
+      tx,
+      actor.organizationId,
+      customerId,
+      couponPercent,
+    );
     if (
       new Set(input.map((l) => `${l.variantId}:${l.presentationId ?? ''}`))
         .size !== input.length
@@ -237,6 +249,13 @@ export class SalesService {
         const settings = await tx.organization.findUniqueOrThrow({
           where: { id: actor.organizationId },
         });
+        const coupon = body.couponCode
+          ? await this.coupons.redeemable(
+              tx,
+              actor.organizationId,
+              body.couponCode,
+            )
+          : null;
         const lines = await this.priceLines(
           tx,
           actor,
@@ -244,9 +263,11 @@ export class SalesService {
           body.lines,
           settings,
           body.customerId,
+          coupon?.percent,
         );
         const created = await tx.sale.create({
           data: {
+            couponId: coupon?.id,
             organizationId: actor.organizationId,
             branchId: warehouse.branchId,
             warehouseId: warehouse.id,
@@ -275,7 +296,7 @@ export class SalesService {
   }
   async confirm(actor: Actor, id: string, body: ConfirmInput, key?: string) {
     const original = await this.documents.document(actor, id);
-    return this.domain.run(
+    const confirmed = await this.domain.run(
       actor,
       'sell',
       `sale.confirm:${id}`,
@@ -337,10 +358,15 @@ export class SalesService {
               );
           }
         }
+        const saleCoupon = sale.couponId
+          ? await tx.coupon.findUniqueOrThrow({ where: { id: sale.couponId } })
+          : null;
+        if (saleCoupon) await this.coupons.consume(tx, saleCoupon.id);
         const benefits = await this.benefits(
           tx,
           actor.organizationId,
           sale.customerId,
+          saleCoupon?.percent,
         );
         // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
         const current: Array<{
@@ -464,6 +490,10 @@ export class SalesService {
           );
           tendered = tendered.plus(amount);
           if (method.isCash) cashTotal = cashTotal.plus(amount);
+          if (method.requiresReference && !payment.reference)
+            throw new BadRequestException(
+              `${method.name} requiere el número de operación`,
+            );
           await tx.payment.create({
             data: {
               organizationId: actor.organizationId,
@@ -471,6 +501,7 @@ export class SalesService {
               methodId: method.id,
               methodName: method.name,
               isCash: method.isCash,
+              reference: payment.reference ?? null,
               amount,
             },
           });
@@ -652,6 +683,10 @@ export class SalesService {
       },
       { branchId: original.sale.branchId, idempotent: true, key },
     );
+    // Con la venta ya confirmada, avisos opcionales por WhatsApp (nunca la afectan).
+    await this.whatsapp.saleReceipt(actor, id);
+    await this.whatsapp.lowStockAfterSale(actor, id);
+    return confirmed;
   }
   async get(actor: Actor, id: string) {
     const { sale, member } = await this.documents.document(actor, id);
