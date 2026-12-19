@@ -91,6 +91,8 @@ model Customer {
   payments       CustomerPayment[] @relation("CustomerPayment_customer_fkey")
   quotes         Quote[]           @relation("Quote_customer_fkey")
   layaways       Layaway[]         @relation("Layaway_customer_fkey")
+  groupId        String?           @db.Uuid
+  group          CustomerGroup?    @relation("Customer_group_fkey", fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_group_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, name])
@@ -205,6 +207,9 @@ model Layaway {
   status         String            @default("OPEN") @db.VarChar(12)
   note           String?           @db.VarChar(300)
   dueDate        DateTime?         @db.Date
+  address        String?           @db.VarChar(300)
+  delivery       Boolean           @default(false)
+  onTheWayAt     DateTime?         @db.Timestamptz(3)
   lines          Json
   total          Decimal           @db.Decimal(18, 4)
   saleId         String?           @db.Uuid
@@ -601,7 +606,22 @@ model DocumentCounter {
   @@id([organizationId, namespace])
 }
 
+model CustomerGroup {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String       @db.VarChar(80)
+  discountRate   Decimal      @default(0) @db.Decimal(5, 2)
+  wholesale      Boolean      @default(false)
+  archivedAt     DateTime?    @db.Timestamptz(3)
+  organization   Organization @relation("CustomerGroup_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "CustomerGroup_organizationId_fkey")
+  customers      Customer[]   @relation("Customer_group_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, name])
+}
+
 model Organization {
+  customerGroups CustomerGroup[] @relation("CustomerGroup_organizationId_fkey")
   combos Combo[] @relation("Combo_organizationId_fkey")
   moneyPrecision                 Int                 @default(2)
   taxRate                        Decimal             @default(0) @db.Decimal(7, 4)

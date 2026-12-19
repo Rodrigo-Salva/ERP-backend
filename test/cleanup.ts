@@ -33,6 +33,7 @@ const organizationTables = [
   'IdempotencyRecord',
   'DocumentCounter',
   'Customer',
+  'CustomerGroup',
   'Supplier',
   'PaymentMethod',
   'ExpenseCategory',
