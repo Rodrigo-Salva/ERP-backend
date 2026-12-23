@@ -14,6 +14,7 @@ import { SalesModule } from './modules/sales/sales.module';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module';
 import { ProductionModule } from './modules/production/production.module';
 import { AppointmentsModule } from './modules/appointments/appointments.module';
+import { PayrollModule } from './modules/payroll/payroll.module';
 import { CashModule } from './modules/cash/cash.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { AdminModule } from './modules/admin/admin.module';
@@ -40,6 +41,7 @@ import { ReportsModule } from './modules/reports/reports.module';
     DeliveriesModule,
     ProductionModule,
     AppointmentsModule,
+    PayrollModule,
     CashModule,
     CustomersModule,
     AdminModule,
