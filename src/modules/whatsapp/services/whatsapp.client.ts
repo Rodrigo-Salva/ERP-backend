@@ -5,6 +5,8 @@ import { Environment } from '../../../config/environment';
 export interface WhatsappServiceStatus {
   state: 'stopped' | 'connecting' | 'qr' | 'connected';
   phone: string | null;
+  /** Imagen del QR (data URL) mientras falta vincular el teléfono. */
+  qr: string | null;
   usage: { sentToday: number; dailyLimit: number };
 }
 
@@ -61,6 +63,18 @@ export class WhatsappClient {
       this.logger.warn(`WhatsApp no responde: ${String(error)}`);
       return null;
     }
+  }
+
+  /** Abre la conexión: si no hay teléfono vinculado, el estado trae el QR. */
+  async connect(): Promise<WhatsappServiceStatus> {
+    if (!this.configured) throw new Error('WhatsApp no está configurado');
+    return this.call<WhatsappServiceStatus>('/connect', { method: 'POST' });
+  }
+
+  /** Desvincula el teléfono y borra la sesión. */
+  async logout(): Promise<WhatsappServiceStatus> {
+    if (!this.configured) throw new Error('WhatsApp no está configurado');
+    return this.call<WhatsappServiceStatus>('/logout', { method: 'POST' });
   }
 
   /** Pide el envío (el servicio lo manda en segundo plano). Falla con un mensaje legible. */

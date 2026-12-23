@@ -64,6 +64,8 @@ export class WhatsappNotifierService {
       configured: this.client.configured,
       connected: service?.state === 'connected',
       state: service?.state ?? 'unreachable',
+      phone: service?.phone ?? null,
+      qr: service?.state === 'qr' ? service.qr : null,
       usage: service?.usage ?? null,
       orderUpdates: organization.whatsappOrderUpdates,
       debtReminders: organization.whatsappDebtReminders,
@@ -71,6 +73,33 @@ export class WhatsappNotifierService {
       ownerAlerts:
         organization.whatsappOwnerAlerts && !!organization.whatsappOwnerPhone,
     };
+  }
+
+  /** Inicia el vínculo desde la pantalla: el servicio genera el QR que se escanea. */
+  async link(actor: Actor) {
+    await this.domain.authorize(this.domain.db, actor, 'manage');
+    await this.callService(() => this.client.connect());
+    return this.status(actor);
+  }
+
+  /** Desvincula el teléfono. Para volver a enviar hay que escanear otro QR. */
+  async unlink(actor: Actor) {
+    await this.domain.authorize(this.domain.db, actor, 'manage');
+    await this.callService(() => this.client.logout());
+    return this.status(actor);
+  }
+
+  private async callService(action: () => Promise<unknown>) {
+    if (!this.client.configured)
+      throw new ConflictException(
+        'El servicio de WhatsApp no está configurado',
+      );
+    try {
+      await action();
+    } catch (error) {
+      this.logger.warn(`WhatsApp: ${String(error)}`);
+      throw new ConflictException('El servicio de WhatsApp no responde');
+    }
   }
 
   async history(actor: Actor) {

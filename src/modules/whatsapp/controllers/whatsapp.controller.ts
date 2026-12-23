@@ -26,6 +26,24 @@ export class WhatsappController {
     return this.notifier.status(actor(req, org));
   }
 
+  @Post('link')
+  @HttpCode(200)
+  link(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+  ) {
+    return this.notifier.link(actor(req, org));
+  }
+
+  @Post('unlink')
+  @HttpCode(200)
+  unlink(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+  ) {
+    return this.notifier.unlink(actor(req, org));
+  }
+
   @Get('notifications')
   notifications(
     @Req() req: AuthenticatedRequest,
