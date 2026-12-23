@@ -785,6 +785,7 @@ model Warehouse {
   inventoryTransfer_target    InventoryTransfer[] @relation("InventoryTransfer_target_fkey")
   purchaseOrder_warehouse     PurchaseOrder[]     @relation("PurchaseOrder_warehouse_fkey")
   sale_warehouse              Sale[]              @relation("Sale_warehouse_fkey")
+  productionRuns              ProductionRun[]     @relation("ProductionRun_warehouse_fkey")
 
   @@unique([organizationId, branchId, id])
   @@unique([organizationId, branchId, code])
@@ -824,6 +825,7 @@ model User {
   decidedCatalogOrders    CatalogOrder[]      @relation("CatalogOrder_decidedBy_fkey")
   layaways                Layaway[]           @relation("Layaway_actorId_fkey")
   deliveryEvents          DeliveryEvent[]     @relation("DeliveryEvent_actorId_fkey")
+  productionRuns          ProductionRun[]     @relation("ProductionRun_actorId_fkey")
   layawayPayments         LayawayPayment[]    @relation("LayawayPayment_actorId_fkey")
   priceChanges            PriceChange[]       @relation("PriceChange_actorId_fkey")
   id                      String              @id @default(uuid()) @db.Uuid
@@ -978,10 +980,13 @@ model ProductVariant {
   promoQty                  Decimal?              @db.Decimal(18, 3)
 
   // Un índice parcial en la migración permite como máximo una variante predeterminada.
-  favorite      Boolean       @default(false)
-  expiryBatches ExpiryBatch[] @relation("ExpiryBatch_variant_fkey")
-  priceChanges  PriceChange[] @relation("PriceChange_variant_fkey")
-  comboItems    ComboItem[]   @relation("ComboItem_variant_fkey")
+  favorite       Boolean            @default(false)
+  expiryBatches  ExpiryBatch[]      @relation("ExpiryBatch_variant_fkey")
+  priceChanges   PriceChange[]      @relation("PriceChange_variant_fkey")
+  comboItems     ComboItem[]        @relation("ComboItem_variant_fkey")
+  recipes        Recipe[]           @relation("Recipe_output_fkey")
+  ingredientOf   RecipeIngredient[] @relation("RecipeIngredient_variant_fkey")
+  productionRuns ProductionRun[]    @relation("ProductionRun_output_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, sku])
@@ -1076,4 +1081,62 @@ model DeliveryEvent {
   actor          User     @relation("DeliveryEvent_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "DeliveryEvent_actorId_fkey")
 
   @@index([organizationId, layawayId, createdAt], map: "DeliveryEvent_layaway_idx")
+}
+
+/// Receta: cuánto de cada insumo hace falta para producir una tanda de un producto terminado.
+model Recipe {
+  id              String             @id @default(uuid()) @db.Uuid
+  organizationId  String             @db.Uuid
+  outputVariantId String             @db.Uuid
+  /// Unidades del producto terminado que rinde una tanda.
+  yield           Decimal            @db.Decimal(18, 3)
+  note            String?            @db.VarChar(300)
+  archivedAt      DateTime?          @db.Timestamptz(3)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  output          ProductVariant     @relation("Recipe_output_fkey", fields: [organizationId, outputVariantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Recipe_output_fkey")
+  ingredients     RecipeIngredient[] @relation("RecipeIngredient_recipe_fkey")
+  runs            ProductionRun[]    @relation("ProductionRun_recipe_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, outputVariantId])
+}
+
+model RecipeIngredient {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  recipeId       String         @db.Uuid
+  variantId      String         @db.Uuid
+  /// Cantidad del insumo por tanda.
+  quantity       Decimal        @db.Decimal(18, 3)
+  recipe         Recipe         @relation("RecipeIngredient_recipe_fkey", fields: [organizationId, recipeId], references: [organizationId, id], onDelete: Cascade, onUpdate: Restrict, map: "RecipeIngredient_recipe_fkey")
+  variant        ProductVariant @relation("RecipeIngredient_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "RecipeIngredient_variant_fkey")
+
+  @@unique([recipeId, variantId])
+  @@index([organizationId, variantId], map: "RecipeIngredient_variant_idx")
+}
+
+/// Una producción hecha: consumió insumos y sumó producto terminado al costo real. No se edita.
+model ProductionRun {
+  id              String         @id @default(uuid()) @db.Uuid
+  organizationId  String         @db.Uuid
+  branchId        String         @db.Uuid
+  warehouseId     String         @db.Uuid
+  recipeId        String         @db.Uuid
+  outputVariantId String         @db.Uuid
+  actorId         String         @db.Uuid
+  batches         Decimal        @db.Decimal(18, 3)
+  quantity        Decimal        @db.Decimal(18, 3)
+  totalCost       Decimal        @db.Decimal(18, 4)
+  unitCost        Decimal        @db.Decimal(18, 4)
+  /// Insumos usados: variantId, sku, name, quantity, cost.
+  consumed        Json
+  note            String?        @db.VarChar(300)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  warehouse       Warehouse      @relation("ProductionRun_warehouse_fkey", fields: [organizationId, branchId, warehouseId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "ProductionRun_warehouse_fkey")
+  recipe          Recipe         @relation("ProductionRun_recipe_fkey", fields: [organizationId, recipeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ProductionRun_recipe_fkey")
+  output          ProductVariant @relation("ProductionRun_output_fkey", fields: [organizationId, outputVariantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "ProductionRun_output_fkey")
+  actor           User           @relation("ProductionRun_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "ProductionRun_actorId_fkey")
+
+  @@index([organizationId, branchId, createdAt], map: "ProductionRun_branch_idx")
 }
