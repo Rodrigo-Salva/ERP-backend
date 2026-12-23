@@ -7,6 +7,7 @@ import { createServer, IncomingMessage, Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import request from 'supertest';
+import { addDaysToKey, dayKey, zonedTime } from '../../src/common/domain/time';
 import { Environment } from '../../src/config/environment';
 import { configureApp } from '../../src/configure-app';
 import { PrismaService } from '../../src/database/prisma.service';
@@ -841,6 +842,81 @@ describe('Avisos por WhatsApp', () => {
     const orphan = await po(noPhone.id as string);
     await post(`purchase-orders/${orphan.id}/whatsapp`).expect(409);
     await post(`purchase-orders/${randomUUID()}/whatsapp`).expect(404);
+  });
+
+  it('recuerda las citas de mañana solo a quien aceptó, sin repetir y avisando si se reprograma', async () => {
+    const tomorrow = addDaysToKey(dayKey(new Date(), 'America/Lima'), 1);
+    const at = (time: string) =>
+      zonedTime('America/Lima', tomorrow, time).toISOString();
+    const branch = await prisma.branch.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const service = (
+      await post('services', {
+        name: 'Limpieza facial',
+        durationMin: 30,
+        price: '80.00',
+      }).expect(201)
+    ).body as Body;
+    const pro = (
+      await post('professionals', {
+        branchId: branch.id,
+        name: 'Dra. Rojas',
+        workStart: '08:00',
+        workEnd: '20:00',
+        workDays: [0, 1, 2, 3, 4, 5, 6],
+      }).expect(201)
+    ).body as Body;
+    const accepts = await customer({
+      name: 'Lucía Díaz',
+      whatsappOptIn: true,
+      phone: '955 000 111',
+    });
+    const refuses = await customer({
+      name: 'Pedro Sin Aviso',
+      whatsappOptIn: false,
+      phone: '955 000 222',
+    });
+    const book = (who: Body, time: string) =>
+      post('appointments', {
+        customerId: who.id,
+        professionalId: pro.id,
+        serviceId: service.id,
+        startsAt: at(time),
+      }).expect(201);
+    const first = (await book(accepts, '10:00')).body as Body;
+    await book(refuses, '11:00');
+    const before = whatsapp.received.length;
+
+    const result = (await post('appointments/reminders').expect(201)).body;
+    expect(result).toMatchObject({ sent: 1, failed: 0, day: tomorrow });
+    const sent = whatsapp.received.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.to).toBe('955 000 111');
+    expect(sent[0]!.text).toContain('Lucía');
+    expect(sent[0]!.text).toContain('Limpieza facial');
+    expect(sent[0]!.text).toContain('Dra. Rojas');
+    expect(sent[0]!.text).toContain('10:00');
+
+    // Repetir el aviso no manda otro mensaje.
+    await post('appointments/reminders').expect(201);
+    expect(whatsapp.received.length).toBe(before + 1);
+
+    // Cambiada de hora, la cita se vuelve a avisar.
+    await post(`appointments/${first.id}/reschedule`, {
+      startsAt: at('15:30'),
+    }).expect(201);
+    await post('appointments/reminders').expect(201);
+    expect(whatsapp.received.length).toBe(before + 2);
+    expect(whatsapp.received.at(-1)!.text).toContain('15:30');
+
+    // Cancelada, ya no se recuerda.
+    await post(`appointments/${first.id}/cancel`).expect(201);
+    const none = (await post('appointments/reminders').expect(201)).body;
+    expect(none).toMatchObject({ sent: 0, failed: 0 });
+    whatsapp.state.connected = false;
+    await post('appointments/reminders').expect(409);
+    whatsapp.state.connected = true;
   });
 
   it('exige que la tienda encienda el aviso y que WhatsApp esté conectado', async () => {

@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
+import { addDaysToKey, dayBounds, dayKey } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
 import { installmentStatus } from '../../customers/dto/payment-plan.input';
 import { WhatsappClient } from './whatsapp.client';
@@ -23,7 +24,8 @@ type Kind =
   | 'INSTALLMENT'
   | 'BIRTHDAY'
   | 'SUPPLIER_ORDER'
-  | 'AUTO_REPLY';
+  | 'AUTO_REPLY'
+  | 'APPOINTMENT';
 
 interface Target {
   organizationId: string;
@@ -627,6 +629,65 @@ export class WhatsappNotifierService {
     if (!ok)
       throw new ConflictException('No se pudo enviar el mensaje al proveedor');
     return { sent: true };
+  }
+
+  /**
+   * Recuerda las citas de un día (por defecto, mañana) a quienes aceptaron los avisos. Una
+   * cita reprogramada se vuelve a avisar; la misma cita no se repite.
+   */
+  async remindAppointments(actor: Actor, day?: string) {
+    await this.domain.authorize(this.domain.db, actor, 'sell');
+    if (!this.client.configured)
+      throw new ConflictException(
+        'El servicio de WhatsApp no está configurado',
+      );
+    if ((await this.client.status())?.state !== 'connected')
+      throw new ConflictException('WhatsApp no está conectado');
+    const org = await this.domain.db.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+      select: { name: true, timeZone: true },
+    });
+    const target = day ?? addDaysToKey(dayKey(new Date(), org.timeZone), 1);
+    const bounds = dayBounds(org.timeZone, target, target);
+    const appointments = await this.domain.db.appointment.findMany({
+      where: {
+        organizationId: actor.organizationId,
+        status: { in: ['SCHEDULED', 'CONFIRMED'] },
+        startsAt: { gte: new Date(bounds.from!), lte: new Date(bounds.to!) },
+        customer: { whatsappOptIn: true, phone: { not: null } },
+      },
+      include: {
+        customer: { select: { name: true, phone: true } },
+        professional: { select: { name: true } },
+        branch: { select: { timeZone: true } },
+      },
+      orderBy: { startsAt: 'asc' },
+      take: REMINDER_BATCH,
+    });
+    let sent = 0;
+    let failed = 0;
+    for (const a of appointments) {
+      const time = new Intl.DateTimeFormat('es-PE', {
+        timeZone: a.branch.timeZone,
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(a.startsAt);
+      const ok = await this.deliver({
+        organizationId: actor.organizationId,
+        customerId: a.customerId,
+        phone: a.customer.phone!,
+        kind: 'APPOINTMENT',
+        reference: `appt:${a.id}:${a.startsAt.toISOString()}`,
+        text: `Hola ${firstName(a.customer.name)}, te recordamos tu cita de ${a.serviceName} con ${a.professional.name}: ${time}, en ${org.name}. Si no puedes venir, avísanos para darte otro horario.`,
+      });
+      if (ok) sent += 1;
+      else failed += 1;
+    }
+    return { sent, failed, day: target };
   }
 
   /** Pide el envío y deja constancia. Devuelve si el servicio lo aceptó. */
