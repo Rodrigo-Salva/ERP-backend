@@ -20,6 +20,28 @@ describe('Configuración de entorno', () => {
     });
   });
 
+  it('toma una variable de WhatsApp en blanco como no configurada, y valida las que sí vienen', () => {
+    expect(
+      validateEnvironment({ ...valid, WHATSAPP_URL: '', WHATSAPP_API_KEY: '' }),
+    ).toMatchObject({ WHATSAPP_URL: undefined, WHATSAPP_API_KEY: undefined });
+    expect(
+      validateEnvironment({
+        ...valid,
+        WHATSAPP_URL: 'http://127.0.0.1:3100',
+        WHATSAPP_API_KEY: 'x'.repeat(24),
+      }),
+    ).toMatchObject({ WHATSAPP_URL: 'http://127.0.0.1:3100' });
+    expect(() =>
+      validateEnvironment({
+        ...valid,
+        WHATSAPP_URL: 'http://127.0.0.1:3100/api',
+      }),
+    ).toThrow();
+    expect(() =>
+      validateEnvironment({ ...valid, WHATSAPP_API_KEY: 'corta' }),
+    ).toThrow();
+  });
+
   it.each([
     { PORT: '0' },
     { PORT: '65536' },

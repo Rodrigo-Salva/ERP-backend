@@ -14,6 +14,9 @@ const httpOrigin = z
     );
   }, 'Debe ser un origen HTTP/HTTPS sin ruta');
 
+/** Una variable en blanco (`CLAVE=`) equivale a no definirla. */
+const blankIsUnset = (value: unknown) => (value === '' ? undefined : value);
+
 const environmentSchema = z.object({
   APP_URL: z.string().url().default('http://localhost:5173'),
   MAIL_TRANSPORT: z.enum(['local', 'smtp']).default('local'),
@@ -23,8 +26,8 @@ const environmentSchema = z.object({
   SMTP_USER: z.string().optional(),
   SMTP_PASSWORD: z.string().optional(),
   /** Servicio de WhatsApp (carpeta whatssap). Sin ambos valores, los avisos quedan apagados. */
-  WHATSAPP_URL: httpOrigin.optional(),
-  WHATSAPP_API_KEY: z.string().min(24).optional(),
+  WHATSAPP_URL: z.preprocess(blankIsUnset, httpOrigin.optional()),
+  WHATSAPP_API_KEY: z.preprocess(blankIsUnset, z.string().min(24).optional()),
   /** Clave que cifra los secretos de la verificación en dos pasos. Sin ella, no se puede activar. */
   TOTP_KEY: z.string().min(32).optional(),
   BACKUP_AUTO_HOURS: z.coerce.number().int().min(0).max(168).default(0),
