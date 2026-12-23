@@ -608,6 +608,7 @@ model Expense {
   category       ExpenseCategory @relation("Expense_category_fkey", fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Expense_category_fkey")
   session        CashSession?    @relation("Expense_session_fkey", fields: [organizationId, cashSessionId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Expense_session_fkey")
   actor          User            @relation("Expense_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Expense_actorId_fkey")
+  payslips       Payslip[]       @relation("Payslip_expenseId_fkey")
 
   @@index([organizationId, branchId, occurredAt])
 }
@@ -747,6 +748,7 @@ model Organization {
 model Branch {
   appointments                       Appointment[]      @relation("Appointment_branch_fkey")
   professionals                      Professional[]     @relation("Professional_branch_fkey")
+  employees                          Employee[]         @relation("Employee_branch_fkey")
   layaways                           Layaway[]          @relation("Layaway_branch_fkey")
   id                                 String             @id @default(uuid()) @db.Uuid
   organizationId                     String             @db.Uuid
@@ -859,6 +861,8 @@ model User {
   quote_actor             Quote[]             @relation("Quote_actorId_fkey")
   supplierPayments        SupplierPayment[]   @relation("SupplierPayment_actorId_fkey")
   purchaseReturns         PurchaseReturn[]    @relation("PurchaseReturn_actorId_fkey")
+  payrollAdjustments      PayrollAdjustment[] @relation("PayrollAdjustment_actorId_fkey")
+  payslips                Payslip[]           @relation("Payslip_actorId_fkey")
 }
 
 model Membership {
@@ -1210,4 +1214,83 @@ model Appointment {
   @@unique([organizationId, id])
   @@index([organizationId, professionalId, startsAt], map: "Appointment_professional_idx")
   @@index([organizationId, branchId, startsAt], map: "Appointment_branch_idx")
+}
+
+/// Persona que trabaja en la tienda (no necesariamente usa el sistema). Sueldo mensual base.
+model Employee {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  branchId       String              @db.Uuid
+  name           String              @db.VarChar(160)
+  phone          String?             @db.VarChar(40)
+  position       String?             @db.VarChar(80)
+  baseSalary     Decimal             @db.Decimal(18, 4)
+  archivedAt     DateTime?           @db.Timestamptz(3)
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @db.Timestamptz(3)
+  branch         Branch              @relation("Employee_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_branch_fkey")
+  attendances    Attendance[]        @relation("Attendance_employee_fkey")
+  adjustments    PayrollAdjustment[] @relation("PayrollAdjustment_employee_fkey")
+  payslips       Payslip[]           @relation("Payslip_employee_fkey")
+
+  @@unique([organizationId, id])
+  @@index([organizationId, branchId, name])
+}
+
+/// Asistencia de un empleado en un día (AAAA-MM-DD en la zona de su sede): presente, falta o falta justificada.
+model Attendance {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @db.Uuid
+  employeeId     String    @db.Uuid
+  day            String    @db.VarChar(10)
+  status         String    @default("PRESENT") @db.VarChar(10)
+  checkIn        DateTime? @db.Timestamptz(3)
+  checkOut       DateTime? @db.Timestamptz(3)
+  note           String?   @db.VarChar(300)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  employee       Employee  @relation("Attendance_employee_fkey", fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Attendance_employee_fkey")
+
+  @@unique([organizationId, employeeId, day])
+  @@index([organizationId, day])
+}
+
+/// Bono, adelanto o descuento que se aplica al sueldo de un mes (AAAA-MM).
+model PayrollAdjustment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  employeeId     String   @db.Uuid
+  month          String   @db.VarChar(7)
+  kind           String   @db.VarChar(10)
+  amount         Decimal  @db.Decimal(18, 4)
+  note           String?  @db.VarChar(300)
+  actorId        String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  employee       Employee @relation("PayrollAdjustment_employee_fkey", fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PayrollAdjustment_employee_fkey")
+  actor          User     @relation("PayrollAdjustment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PayrollAdjustment_actorId_fkey")
+
+  @@index([organizationId, employeeId, month])
+}
+
+/// Sueldo pagado de un mes: congela las cifras y enlaza el gasto que se generó.
+model Payslip {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  employeeId      String   @db.Uuid
+  month           String   @db.VarChar(7)
+  baseSalary      Decimal  @db.Decimal(18, 4)
+  absentDays      Int
+  absenceDiscount Decimal  @db.Decimal(18, 4)
+  bonuses         Decimal  @db.Decimal(18, 4)
+  advances        Decimal  @db.Decimal(18, 4)
+  deductions      Decimal  @db.Decimal(18, 4)
+  net             Decimal  @db.Decimal(18, 4)
+  expenseId       String?  @db.Uuid
+  actorId         String   @db.Uuid
+  paidAt          DateTime @default(now()) @db.Timestamptz(3)
+  employee        Employee @relation("Payslip_employee_fkey", fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Payslip_employee_fkey")
+  expense         Expense? @relation("Payslip_expenseId_fkey", fields: [expenseId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Payslip_expenseId_fkey")
+  actor           User     @relation("Payslip_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Payslip_actorId_fkey")
+
+  @@unique([organizationId, employeeId, month])
 }
