@@ -42,6 +42,46 @@ export function zonedMidnight(
   return new Date(utc);
 }
 
+/** Día (AAAA-MM-DD), minutos desde medianoche y día de la semana (0 domingo) de un instante. */
+export function localClock(
+  date: Date,
+  timeZone: string,
+): { day: string; minutes: number; weekday: number } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(date)
+      .filter((p) => p.type !== 'literal')
+      .map((p) => [p.type, Number(p.value)]),
+  ) as Record<'year' | 'month' | 'day' | 'hour' | 'minute', number>;
+  const day = [parts.year, parts.month, parts.day]
+    .map((n, i) => String(n).padStart(i === 0 ? 4 : 2, '0'))
+    .join('-');
+  return {
+    day,
+    minutes: parts.hour * 60 + parts.minute,
+    weekday: new Date(
+      Date.UTC(parts.year, parts.month - 1, parts.day),
+    ).getUTCDay(),
+  };
+}
+
+/** Instante UTC de la hora local `HH:MM` del día `AAAA-MM-DD` en la zona indicada. */
+export function zonedTime(timeZone: string, day: string, hhmm: string): Date {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  const [h, min] = hhmm.split(':').map(Number) as [number, number];
+  return new Date(
+    zonedMidnight(timeZone, y, m, d).getTime() + (h * 60 + min) * 60_000,
+  );
+}
+
 /** Rango [inicio del día `from`, fin del día `to`] (AAAA-MM-DD) en la zona indicada. */
 export function dayBounds(
   timeZone: string,
