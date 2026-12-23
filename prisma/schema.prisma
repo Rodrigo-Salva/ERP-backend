@@ -214,6 +214,9 @@ model Layaway {
   address        String?          @db.VarChar(300)
   delivery       Boolean          @default(false)
   onTheWayAt     DateTime?        @db.Timestamptz(3)
+  courierId      String?          @db.Uuid
+  assignedAt     DateTime?        @db.Timestamptz(3)
+  attempts       Int              @default(0)
   lines          Json
   total          Decimal          @db.Decimal(18, 4)
   saleId         String?          @db.Uuid
@@ -222,10 +225,13 @@ model Layaway {
   branch         Branch           @relation("Layaway_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_branch_fkey")
   customer       Customer         @relation("Layaway_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_customer_fkey")
   actor          User             @relation("Layaway_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_actorId_fkey")
+  courier        Courier?         @relation("Layaway_courier_fkey", fields: [organizationId, courierId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Layaway_courier_fkey")
   payments       LayawayPayment[] @relation("LayawayPayment_layaway_fkey")
+  events         DeliveryEvent[]  @relation("DeliveryEvent_layaway_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, status])
+  @@index([organizationId, courierId], map: "Layaway_courier_idx")
 }
 
 model LayawayPayment {
@@ -817,6 +823,7 @@ model User {
   totpRecoveryHashes      String[]            @default([])
   decidedCatalogOrders    CatalogOrder[]      @relation("CatalogOrder_decidedBy_fkey")
   layaways                Layaway[]           @relation("Layaway_actorId_fkey")
+  deliveryEvents          DeliveryEvent[]     @relation("DeliveryEvent_actorId_fkey")
   layawayPayments         LayawayPayment[]    @relation("LayawayPayment_actorId_fkey")
   priceChanges            PriceChange[]       @relation("PriceChange_actorId_fkey")
   id                      String              @id @default(uuid()) @db.Uuid
@@ -1036,4 +1043,37 @@ model RecurringExpense {
   category       ExpenseCategory @relation("RecurringExpense_category_fkey", fields: [organizationId, categoryId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "RecurringExpense_category_fkey")
 
   @@index([organizationId, branchId])
+}
+
+/// Repartidor de la tienda (propio o de confianza); no es un usuario del sistema.
+model Courier {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  name           String          @db.VarChar(160)
+  phone          String?         @db.VarChar(40)
+  archivedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+  layaways       Layaway[]       @relation("Layaway_courier_fkey")
+  events         DeliveryEvent[] @relation("DeliveryEvent_courier_fkey")
+
+  @@unique([organizationId, id])
+  @@index([organizationId, name])
+}
+
+/// Línea de tiempo de un pedido a domicilio: asignado, en camino, no entregado, entregado.
+model DeliveryEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  layawayId      String   @db.Uuid
+  kind           String   @db.VarChar(12)
+  courierId      String?  @db.Uuid
+  actorId        String   @db.Uuid
+  note           String?  @db.VarChar(300)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  layaway        Layaway  @relation("DeliveryEvent_layaway_fkey", fields: [organizationId, layawayId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "DeliveryEvent_layaway_fkey")
+  courier        Courier? @relation("DeliveryEvent_courier_fkey", fields: [organizationId, courierId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "DeliveryEvent_courier_fkey")
+  actor          User     @relation("DeliveryEvent_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "DeliveryEvent_actorId_fkey")
+
+  @@index([organizationId, layawayId, createdAt], map: "DeliveryEvent_layaway_idx")
 }
