@@ -27,7 +27,12 @@ const API_KEY = 'clave-whatsapp-de-pruebas-muy-larga-123';
 /** Servicio de WhatsApp de mentira, por HTTP real: anota lo que le piden enviar. */
 function fakeWhatsapp() {
   const received: Array<{ to: string; text: string; reference: string }> = [];
-  const state = { connected: true, failSends: false, badKeys: 0 };
+  const state = {
+    connected: true,
+    linking: false,
+    failSends: false,
+    badKeys: 0,
+  };
   const server: Server = createServer((req: IncomingMessage, res) => {
     if (req.headers['x-api-key'] !== API_KEY) {
       state.badKeys += 1;
@@ -38,11 +43,27 @@ function fakeWhatsapp() {
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
-      if (req.url === '/api/status') {
+      if (req.method === 'POST' && req.url === '/api/connect') {
+        state.connected = false;
+        state.linking = true;
+      } else if (req.method === 'POST' && req.url === '/api/logout') {
+        state.connected = false;
+        state.linking = false;
+      }
+      if (
+        req.url === '/api/status' ||
+        req.url === '/api/connect' ||
+        req.url === '/api/logout'
+      ) {
         res.end(
           JSON.stringify({
-            state: state.connected ? 'connected' : 'stopped',
-            phone: '51999000111',
+            state: state.connected
+              ? 'connected'
+              : state.linking
+                ? 'qr'
+                : 'stopped',
+            phone: state.connected ? '51999000111' : null,
+            qr: state.linking ? 'data:image/png;base64,QR' : null,
             usage: { sentToday: received.length, dailyLimit: 200 },
           }),
         );
@@ -180,6 +201,33 @@ describe('Avisos por WhatsApp', () => {
       connected: false,
     });
     whatsapp.state.connected = true;
+  });
+
+  it('vincula y desvincula el teléfono desde la app, mostrando el QR solo mientras falta escanear', async () => {
+    expect((await get('whatsapp/status').expect(200)).body.qr).toBeNull();
+
+    const linked = (await post('whatsapp/unlink').expect(200)).body;
+    expect(linked).toMatchObject({ state: 'stopped', qr: null, phone: null });
+
+    const pending = (await post('whatsapp/link').expect(200)).body;
+    expect(pending).toMatchObject({
+      state: 'qr',
+      connected: false,
+      qr: 'data:image/png;base64,QR',
+    });
+    // El QR se sigue viendo al consultar el estado, y no se filtra la clave del servicio.
+    const again = (await get('whatsapp/status').expect(200)).body;
+    expect(again.qr).toBe(pending.qr);
+    expect(JSON.stringify(again)).not.toContain(API_KEY);
+
+    // Se escaneó: el servicio pasa a conectado y el QR desaparece.
+    whatsapp.state.linking = false;
+    whatsapp.state.connected = true;
+    expect((await get('whatsapp/status').expect(200)).body).toMatchObject({
+      state: 'connected',
+      qr: null,
+      phone: '51999000111',
+    });
   });
 
   it('guarda el permiso del cliente y los interruptores de la tienda', async () => {
