@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DomainModule } from '../../common/domain/domain.module';
 import { WhatsappModule } from '../whatsapp/whatsapp.module';
+import { DeliveriesModule } from '../deliveries/deliveries.module';
 import { CashModule } from '../cash/cash.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { SaleDocumentsService } from './services/sale-documents.service';
@@ -15,7 +16,13 @@ import { CouponsController } from './controllers/coupons.controller';
 import { CouponsService } from './services/coupons.service';
 import { SalesController } from './controllers/sales.controller';
 @Module({
-  imports: [DomainModule, InventoryModule, CashModule, WhatsappModule],
+  imports: [
+    DomainModule,
+    InventoryModule,
+    CashModule,
+    WhatsappModule,
+    DeliveriesModule,
+  ],
   controllers: [
     SalesController,
     CombosController,

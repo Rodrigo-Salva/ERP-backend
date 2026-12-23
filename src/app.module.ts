@@ -11,6 +11,7 @@ import { CatalogModule } from './modules/catalog/catalog.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { PurchasesModule } from './modules/purchases/purchases.module';
 import { SalesModule } from './modules/sales/sales.module';
+import { DeliveriesModule } from './modules/deliveries/deliveries.module';
 import { CashModule } from './modules/cash/cash.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { AdminModule } from './modules/admin/admin.module';
@@ -34,6 +35,7 @@ import { ReportsModule } from './modules/reports/reports.module';
     InventoryModule,
     PurchasesModule,
     SalesModule,
+    DeliveriesModule,
     CashModule,
     CustomersModule,
     AdminModule,

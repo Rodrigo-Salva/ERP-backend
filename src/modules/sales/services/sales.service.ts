@@ -13,6 +13,7 @@ import {
   Prisma,
 } from '../../../generated/prisma/client';
 import { InventoryService } from '../../inventory/services/inventory.service';
+import { DeliveryEventsService } from '../../deliveries/services/delivery-events.service';
 import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { CashService } from '../../cash/services/cash.service';
 import { comboDiscounts } from '../domain/combos';
@@ -71,6 +72,7 @@ export class SalesService {
     private readonly combos: CombosService,
     private readonly whatsapp: WhatsappNotifierService,
     private readonly coupons: CouponsService,
+    private readonly deliveryEvents: DeliveryEventsService,
   ) {}
   private checkDiscount(
     member: Membership,
@@ -616,6 +618,14 @@ export class SalesService {
             where: { id: layaway.id },
             data: { status: 'DELIVERED', saleId: id },
           });
+          if (layaway.delivery)
+            await this.deliveryEvents.record(
+              tx,
+              actor,
+              layaway.id,
+              'DELIVERED',
+              layaway.courierId,
+            );
         }
         let change = tendered.minus(sum.total);
         let credit = new Prisma.Decimal(0);

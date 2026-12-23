@@ -13,6 +13,7 @@ import {
   LayawayDepositInput,
   LayawayInput,
 } from '../dto/layaway.input';
+import { DeliveryEventsService } from '../../deliveries/services/delivery-events.service';
 import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { SalesService } from './sales.service';
 
@@ -24,6 +25,7 @@ export class LayawaysService {
     private readonly cash: CashService,
     private readonly sales: SalesService,
     private readonly whatsapp: WhatsappNotifierService,
+    private readonly deliveryEvents: DeliveryEventsService,
   ) {}
 
   /** Lo adelantado menos lo devuelto de cada separado. */
@@ -289,6 +291,13 @@ export class LayawaysService {
           where: { id },
           data: { onTheWayAt: new Date() },
         });
+        await this.deliveryEvents.record(
+          tx,
+          actor,
+          id,
+          'ON_THE_WAY',
+          found.courierId,
+        );
         await this.domain.audit(tx, actor, 'layaway.dispatched', id);
         return updated;
       },
