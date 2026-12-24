@@ -56,6 +56,18 @@ export class PayrollService {
       },
       _count: { _all: true },
     });
+    const late = await db.attendance.aggregate({
+      where: {
+        organizationId: org,
+        employeeId: employee.id,
+        day: { startsWith: `${month}-` },
+        lateMinutes: { gt: 0 },
+      },
+      _count: { _all: true },
+      _sum: { lateMinutes: true },
+    });
+    const lateDays = late._count._all;
+    const lateMinutes = late._sum.lateMinutes ?? 0;
     const days = (status: string) =>
       attendance.find((a) => a.status === status)?._count._all ?? 0;
     const sum = (kind: string) =>
@@ -75,6 +87,8 @@ export class PayrollService {
         paidAt: paid.paidAt,
         presentDays: days('PRESENT'),
         justifiedDays: days('JUSTIFIED'),
+        lateDays,
+        lateMinutes,
         adjustments,
       };
     const absentDays = days('ABSENT');
@@ -103,6 +117,8 @@ export class PayrollService {
       paidAt: null,
       presentDays: days('PRESENT'),
       justifiedDays: days('JUSTIFIED'),
+      lateDays,
+      lateMinutes,
       adjustments,
     };
   }

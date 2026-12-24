@@ -13,6 +13,9 @@ export const employeeSchema = z
     position: z.string().trim().max(80).nullable().optional(),
     /** Sueldo mensual base. */
     baseSalary: amount,
+    /** Hora de entrada del turno; con ella se miden las tardanzas. */
+    shiftStart: hhmm.nullable().optional(),
+    lateToleranceMin: z.number().int().min(0).max(120).optional(),
   })
   .strict();
 export const employeePatch = z
@@ -21,6 +24,8 @@ export const employeePatch = z
     phone: z.string().trim().max(40).nullable().optional(),
     position: z.string().trim().max(80).nullable().optional(),
     baseSalary: amount.optional(),
+    shiftStart: hhmm.nullable().optional(),
+    lateToleranceMin: z.number().int().min(0).max(120).optional(),
     archived: z.boolean().optional(),
   })
   .strict()

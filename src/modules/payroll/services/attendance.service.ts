@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
-import { dayKey, zonedTime } from '../../../common/domain/time';
+import { dayKey, localClock, zonedTime } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
 import { ClockInput, DayQuery, MarkInput } from '../dto/payroll.input';
 
@@ -26,6 +26,21 @@ export class AttendanceService {
     });
     if (!found) throw new NotFoundException('Empleado no encontrado');
     return found;
+  }
+
+  /** Minutos de retraso: solo cuenta si pasa la tolerancia del turno; sin turno, nunca hay tardanza. */
+  private late(
+    employee: { shiftStart: string | null; lateToleranceMin: number },
+    checkIn: Date | null,
+    timeZone: string,
+  ) {
+    if (!employee.shiftStart || !checkIn) return 0;
+    const [h, m] = employee.shiftStart.split(':').map(Number) as [
+      number,
+      number,
+    ];
+    const delay = localClock(checkIn, timeZone).minutes - (h * 60 + m);
+    return delay > employee.lateToleranceMin ? delay : 0;
   }
 
   /** Un mes ya pagado no se toca: sus cifras quedaron congeladas. */
@@ -103,13 +118,15 @@ export class AttendanceService {
               ? 'Ya marcó su entrada hoy'
               : 'Hoy ya está anotado como falta',
           );
+        const now = new Date();
         const created = await tx.attendance.create({
           data: {
             organizationId: actor.organizationId,
             employeeId: employee.id,
             day,
             status: 'PRESENT',
-            checkIn: new Date(),
+            checkIn: now,
+            lateMinutes: this.late(employee, now, employee.branch.timeZone),
           },
         });
         await this.domain.audit(tx, actor, 'attendance.check-in', created.id);
@@ -170,11 +187,13 @@ export class AttendanceService {
           throw new BadRequestException('No se puede anotar un día futuro');
         await this.assertOpen(tx, actor.organizationId, employee.id, body.day);
         const zone = employee.branch.timeZone;
+        const checkIn = body.checkIn
+          ? zonedTime(zone, body.day, body.checkIn)
+          : null;
         const data = {
           status: body.status,
-          checkIn: body.checkIn
-            ? zonedTime(zone, body.day, body.checkIn)
-            : null,
+          checkIn,
+          lateMinutes: this.late(employee, checkIn, zone),
           checkOut: body.checkOut
             ? zonedTime(zone, body.day, body.checkOut)
             : null,
