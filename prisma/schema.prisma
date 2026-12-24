@@ -412,6 +412,7 @@ model PaymentMethod {
   saleReturn_method SaleReturn[]      @relation("SaleReturn_method_fkey")
   customerPayments  CustomerPayment[] @relation("CustomerPayment_method_fkey")
   layawayPayments   LayawayPayment[]  @relation("LayawayPayment_method_fkey")
+  appointments      Appointment[]     @relation("Appointment_paymentMethod_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, code])
@@ -1189,27 +1190,34 @@ model Professional {
 
 /// Cita de un cliente con un profesional. Guarda el nombre y el precio del servicio al agendar.
 model Appointment {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid
-  branchId       String       @db.Uuid
-  customerId     String       @db.Uuid
-  professionalId String       @db.Uuid
-  serviceId      String       @db.Uuid
-  actorId        String       @db.Uuid
-  startsAt       DateTime     @db.Timestamptz(3)
-  endsAt         DateTime     @db.Timestamptz(3)
-  status         String       @default("SCHEDULED") @db.VarChar(10)
-  serviceName    String       @db.VarChar(120)
-  price          Decimal      @db.Decimal(18, 4)
-  note           String?      @db.VarChar(300)
-  cancelReason   String?      @db.VarChar(300)
-  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime     @updatedAt @db.Timestamptz(3)
-  branch         Branch       @relation("Appointment_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_branch_fkey")
-  customer       Customer     @relation("Appointment_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_customer_fkey")
-  professional   Professional @relation("Appointment_professional_fkey", fields: [organizationId, professionalId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_professional_fkey")
-  service        Service      @relation("Appointment_service_fkey", fields: [organizationId, serviceId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_service_fkey")
-  actor          User         @relation("Appointment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_actorId_fkey")
+  id                String         @id @default(uuid()) @db.Uuid
+  organizationId    String         @db.Uuid
+  branchId          String         @db.Uuid
+  customerId        String         @db.Uuid
+  professionalId    String         @db.Uuid
+  serviceId         String         @db.Uuid
+  actorId           String         @db.Uuid
+  startsAt          DateTime       @db.Timestamptz(3)
+  endsAt            DateTime       @db.Timestamptz(3)
+  status            String         @default("SCHEDULED") @db.VarChar(10)
+  serviceName       String         @db.VarChar(120)
+  price             Decimal        @db.Decimal(18, 4)
+  note              String?        @db.VarChar(300)
+  cancelReason      String?        @db.VarChar(300)
+  /// Cobro: monto, medio y momento en que se pagó la cita (nulos mientras no se cobre).
+  paidAt            DateTime?      @db.Timestamptz(3)
+  paidAmount        Decimal?       @db.Decimal(18, 4)
+  paymentMethodId   String?        @db.Uuid
+  paymentMethodName String?        @db.VarChar(80)
+  paymentReference  String?        @db.VarChar(60)
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime       @updatedAt @db.Timestamptz(3)
+  paymentMethod     PaymentMethod? @relation("Appointment_paymentMethod_fkey", fields: [organizationId, paymentMethodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_paymentMethod_fkey")
+  branch            Branch         @relation("Appointment_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_branch_fkey")
+  customer          Customer       @relation("Appointment_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_customer_fkey")
+  professional      Professional   @relation("Appointment_professional_fkey", fields: [organizationId, professionalId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_professional_fkey")
+  service           Service        @relation("Appointment_service_fkey", fields: [organizationId, serviceId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_service_fkey")
+  actor             User           @relation("Appointment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_actorId_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, professionalId, startsAt], map: "Appointment_professional_idx")
