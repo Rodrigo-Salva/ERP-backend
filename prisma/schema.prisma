@@ -1218,20 +1218,23 @@ model Appointment {
 
 /// Persona que trabaja en la tienda (no necesariamente usa el sistema). Sueldo mensual base.
 model Employee {
-  id             String              @id @default(uuid()) @db.Uuid
-  organizationId String              @db.Uuid
-  branchId       String              @db.Uuid
-  name           String              @db.VarChar(160)
-  phone          String?             @db.VarChar(40)
-  position       String?             @db.VarChar(80)
-  baseSalary     Decimal             @db.Decimal(18, 4)
-  archivedAt     DateTime?           @db.Timestamptz(3)
-  createdAt      DateTime            @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime            @updatedAt @db.Timestamptz(3)
-  branch         Branch              @relation("Employee_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_branch_fkey")
-  attendances    Attendance[]        @relation("Attendance_employee_fkey")
-  adjustments    PayrollAdjustment[] @relation("PayrollAdjustment_employee_fkey")
-  payslips       Payslip[]           @relation("Payslip_employee_fkey")
+  id               String              @id @default(uuid()) @db.Uuid
+  organizationId   String              @db.Uuid
+  branchId         String              @db.Uuid
+  name             String              @db.VarChar(160)
+  phone            String?             @db.VarChar(40)
+  position         String?             @db.VarChar(80)
+  baseSalary       Decimal             @db.Decimal(18, 4)
+  /// Hora de entrada de su turno (HH:MM, hora de la sede); sin ella no se miden tardanzas.
+  shiftStart       String?             @db.VarChar(5)
+  lateToleranceMin Int                 @default(5)
+  archivedAt       DateTime?           @db.Timestamptz(3)
+  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
+  branch           Branch              @relation("Employee_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_branch_fkey")
+  attendances      Attendance[]        @relation("Attendance_employee_fkey")
+  adjustments      PayrollAdjustment[] @relation("PayrollAdjustment_employee_fkey")
+  payslips         Payslip[]           @relation("Payslip_employee_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, name])
@@ -1246,6 +1249,8 @@ model Attendance {
   status         String    @default("PRESENT") @db.VarChar(10)
   checkIn        DateTime? @db.Timestamptz(3)
   checkOut       DateTime? @db.Timestamptz(3)
+  /// Minutos de retraso respecto al turno (0 si llegó a tiempo, dentro de la tolerancia o sin turno).
+  lateMinutes    Int       @default(0)
   note           String?   @db.VarChar(300)
   createdAt      DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
