@@ -10,6 +10,7 @@ import { Environment } from '../../src/config/environment';
 import { configureApp } from '../../src/configure-app';
 import { PrismaService } from '../../src/database/prisma.service';
 import { AuthService } from '../../src/modules/auth/services/auth.service';
+import { PasswordService } from '../../src/modules/auth/services/password.service';
 import { cleanupTestData } from '../support/cleanup';
 
 config({ path: resolve(__dirname, '../../.env'), quiet: true });
@@ -372,6 +373,10 @@ describe('Asistencia y sueldos', () => {
       month: nextMonth,
     }).expect(400); // aún no empieza
     await post('payroll/pay', {
+      employeeId: ids.rosa,
+      month: today.slice(0, 7),
+    }).expect(400); // el mes en curso todavía no termina
+    await post('payroll/pay', {
       employeeId: randomUUID(),
       month: previous,
     }).expect(404);
@@ -453,9 +458,145 @@ describe('Asistencia y sueldos', () => {
     const listed = (
       (await get(`payroll?month=${previous}`).expect(200)).body.items as Body[]
     ).map((i) => i.name);
-    expect(listed).toContain('Practicante'); // ya cobró
-    expect(listed).not.toContain('Juan Pérez');
+    // Se archivaron después de ese mes: siguen en él para poder liquidarlos.
+    expect(listed).toContain('Practicante');
+    expect(listed).toContain('Juan Pérez');
+    // En los meses posteriores a su salida ya no aparecen.
+    const later = (
+      (await get(`payroll?month=${nextMonth}`).expect(200)).body.items as Body[]
+    ).map((i) => i.name);
+    expect(later).not.toContain('Juan Pérez');
+    expect(later).not.toContain('Practicante');
     await post('attendance/check-in', { employeeId: ids.juan }).expect(404);
+    // A quien se fue todavía se le puede anotar un descuento.
+    await post('payroll/adjustments', {
+      employeeId: ids.juan,
+      month: previous,
+      kind: 'DEDUCTION',
+      amount: '10',
+    }).expect(201);
+  });
+
+  it('un gerente de una sola sucursal no ve ni toca al personal de otra', async () => {
+    const north = await prisma.branch.create({
+      data: {
+        organizationId: shop.org,
+        name: 'Sucursal Norte',
+        code: 'NORTE',
+        timeZone: ZONE,
+      },
+    });
+    const ernesto = (
+      await post('employees', {
+        branchId: north.id,
+        name: 'Ernesto Norte',
+        baseSalary: '1000',
+      }).expect(201)
+    ).body.id as string;
+    const norteProfessional = (
+      await post('professionals', {
+        branchId: north.id,
+        name: 'Pro Norte',
+      }).expect(201)
+    ).body.id as string;
+
+    const email = `gerente-${randomUUID()}@example.com`;
+    const user = await prisma.user.create({
+      data: {
+        email,
+        name: 'Gerente Sur',
+        passwordHash: await app
+          .get(PasswordService)
+          .hash('gerente-solo-pruebas-2026'),
+      },
+    });
+    userIds.push(user.id);
+    const membership = await prisma.membership.create({
+      data: {
+        organizationId: shop.org,
+        userId: user.id,
+        role: 'MANAGER',
+        allBranches: false,
+      },
+    });
+    await prisma.membershipBranch.create({
+      data: {
+        organizationId: shop.org,
+        membershipId: membership.id,
+        branchId: ids.branch!,
+      },
+    });
+    const manager: Who = {
+      org: shop.org,
+      token: (
+        await app
+          .get(AuthService)
+          .login({ email, password: 'gerente-solo-pruebas-2026' }, randomUUID())
+      ).accessToken,
+    };
+
+    // No ve a los de la otra sucursal en ninguna lista.
+    const names = async (resource: string) =>
+      ((await get(resource, manager).expect(200)).body.items as Body[]).map(
+        (i) => i.name,
+      );
+    expect(await names('employees')).not.toContain('Ernesto Norte');
+    expect(await names('employees')).toContain('Rosa Quispe');
+    expect(await names(`payroll?month=${previous}`)).not.toContain(
+      'Ernesto Norte',
+    );
+    expect(await names('attendance')).not.toContain('Ernesto Norte');
+    // Tampoco puede registrar, marcar, ajustar, pagar ni editar a uno de la otra sucursal.
+    await post('attendance/check-in', { employeeId: ernesto }, manager).expect(
+      404,
+    );
+    await post(
+      'attendance/mark',
+      { employeeId: ernesto, day: day(5), status: 'ABSENT' },
+      manager,
+    ).expect(404);
+    await post(
+      'payroll/adjustments',
+      { employeeId: ernesto, month: previous, kind: 'BONUS', amount: '5' },
+      manager,
+    ).expect(404);
+    await post(
+      'payroll/pay',
+      { employeeId: ernesto, month: previous },
+      manager,
+    ).expect(404);
+    await patch(`employees/${ernesto}`, { name: 'Robo' }, manager).expect(404);
+    await post(
+      'employees',
+      { branchId: north.id, name: 'Intruso', baseSalary: '1' },
+      manager,
+    ).expect(404);
+    // Ni a los profesionales de esa sucursal.
+    await post(
+      'professionals',
+      { branchId: north.id, name: 'Intruso' },
+      manager,
+    ).expect(404);
+    await patch(
+      `professionals/${norteProfessional}`,
+      { name: 'Robo' },
+      manager,
+    ).expect(404);
+    // Lo suyo sí.
+    await post(
+      'employees',
+      { branchId: ids.branch, name: 'Del Sur', baseSalary: '800' },
+      manager,
+    ).expect(201);
+    // Y el dueño sigue viendo todo.
+    const ownerSees = async (resource: string) =>
+      ((await get(resource).expect(200)).body.items as Body[]).map(
+        (i) => i.name,
+      );
+    expect(await ownerSees('employees')).toContain('Ernesto Norte');
+    expect(await ownerSees(`payroll?month=${previous}`)).toContain(
+      'Ernesto Norte',
+    );
   });
 
   it('exige sesión y no mezcla datos de otra tienda', async () => {

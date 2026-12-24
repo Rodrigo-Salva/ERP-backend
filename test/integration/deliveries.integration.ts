@@ -352,6 +352,10 @@ describe('Reparto', () => {
     );
     expect(await stageOf(plain.id)).toBeUndefined();
     await post(`layaways/${layaway.id}/cancel`, {}).expect(201);
+    // La cancelación queda en la línea de tiempo del pedido.
+    const events = (await get(`deliveries/${layaway.id}/events`).expect(200))
+      .body.items as Body[];
+    expect(events.at(-1)).toMatchObject({ kind: 'CANCELLED' });
     await post(`deliveries/${layaway.id}/assign`, {
       courierId: tony.id,
     }).expect(409);

@@ -919,6 +919,57 @@ describe('Avisos por WhatsApp', () => {
     whatsapp.state.connected = true;
   });
 
+  it('recuerda todas las citas del día aunque pasen de 50, sin repetir las ya avisadas', async () => {
+    const tomorrow = addDaysToKey(dayKey(new Date(), 'America/Lima'), 1);
+    const branch = await prisma.branch.findFirstOrThrow({
+      where: { organizationId: org },
+    });
+    const service = (
+      await post('services', {
+        name: 'Masaje',
+        durationMin: 5,
+        price: '30.00',
+      }).expect(201)
+    ).body as Body;
+    const pro = (
+      await post('professionals', {
+        branchId: branch.id,
+        name: 'Equipo masajes',
+      }).expect(201)
+    ).body as Body;
+    const client = await customer({
+      name: 'Cliente Frecuente',
+      whatsappOptIn: true,
+      phone: '955 111 000',
+    });
+    const start = zonedTime('America/Lima', tomorrow, '08:00').getTime();
+    const user = await prisma.user.findFirstOrThrow({
+      where: { memberships: { some: { organizationId: org } } },
+    });
+    // 60 citas del mismo día, de 5 minutos cada una (se insertan directo: la agenda real no cruza turnos).
+    await prisma.appointment.createMany({
+      data: Array.from({ length: 60 }, (_, i) => ({
+        organizationId: org,
+        branchId: branch.id,
+        customerId: client.id as string,
+        professionalId: pro.id as string,
+        serviceId: service.id as string,
+        actorId: user.id,
+        startsAt: new Date(start + i * 5 * 60_000),
+        endsAt: new Date(start + (i + 1) * 5 * 60_000),
+        serviceName: 'Masaje',
+        price: 30,
+      })),
+    });
+    const before = whatsapp.received.length;
+    const first = (await post('appointments/reminders').expect(201)).body;
+    expect(first).toMatchObject({ sent: 60, failed: 0, pending: false });
+    expect(whatsapp.received.length).toBe(before + 60);
+    // Repetir no manda nada de nuevo.
+    await post('appointments/reminders').expect(201);
+    expect(whatsapp.received.length).toBe(before + 60);
+  });
+
   it('exige que la tienda encienda el aviso y que WhatsApp esté conectado', async () => {
     whatsapp.state.connected = false;
     await post('whatsapp/debt-reminders').expect(409);

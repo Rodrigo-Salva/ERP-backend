@@ -173,6 +173,12 @@ describe('Citas y reservas', () => {
       }).expect(201)
     ).body.id as string;
 
+    // Un precio con más decimales que los de la moneda se rechaza al guardar, no al cobrar.
+    await post('services', {
+      name: 'Raro',
+      durationMin: 30,
+      price: '10.5555',
+    }).expect(400);
     await patch(`services/${ids.corte}`, {}).expect(400);
     await patch(`services/${randomUUID()}`, { name: 'X' }).expect(404);
     expect(

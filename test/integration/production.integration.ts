@@ -231,6 +231,11 @@ describe('Producción y recetas', () => {
     listed = (await get('recipes').expect(200)).body.items as Body[];
     expect(listed[0]).toMatchObject({ yield: '4', estimatedUnitCost: '3.25' });
 
+    // Al editar, el producto terminado tampoco puede ser su propio insumo.
+    await patch(`recipes/${ids.recipe}`, {
+      ingredients: [{ variantId: ids.TORTA, quantity: '1' }],
+    }).expect(400);
+
     await patch(`recipes/${ids.recipe}`, { archived: true }).expect(200);
     expect((await get('recipes').expect(200)).body.items).toHaveLength(0);
     expect(
