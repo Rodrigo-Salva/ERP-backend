@@ -14,6 +14,8 @@ import { WhatsappClient } from './whatsapp.client';
 const REMINDER_EVERY_DAYS = 7;
 /** Tope de recordatorios por pedido, para no saturar el número de la tienda. */
 const REMINDER_BATCH = 50;
+/** Citas que se recorren por pedido; sobra para un día y las ya avisadas no se reenvían. */
+const APPOINTMENT_REMINDER_LIMIT = 500;
 
 type Kind =
   | 'ORDER_DISPATCH'
@@ -648,12 +650,29 @@ export class WhatsappNotifierService {
       select: { name: true, timeZone: true },
     });
     const target = day ?? addDaysToKey(dayKey(new Date(), org.timeZone), 1);
-    const bounds = dayBounds(org.timeZone, target, target);
+    // Solo las sucursales del usuario, y el día se mide en la zona horaria de cada una.
+    const scope = await this.domain.scope(actor);
+    const branches = await this.domain.db.branch.findMany({
+      where: {
+        organizationId: actor.organizationId,
+        id: { in: scope.where.branchId.in },
+      },
+      select: { id: true, timeZone: true },
+    });
     const appointments = await this.domain.db.appointment.findMany({
       where: {
         organizationId: actor.organizationId,
         status: { in: ['SCHEDULED', 'CONFIRMED'] },
-        startsAt: { gte: new Date(bounds.from!), lte: new Date(bounds.to!) },
+        OR: branches.map((b) => {
+          const bounds = dayBounds(b.timeZone, target, target);
+          return {
+            branchId: b.id,
+            startsAt: {
+              gte: new Date(bounds.from!),
+              lte: new Date(bounds.to!),
+            },
+          };
+        }),
         customer: { whatsappOptIn: true, phone: { not: null } },
       },
       include: {
@@ -662,7 +681,8 @@ export class WhatsappNotifierService {
         branch: { select: { timeZone: true } },
       },
       orderBy: { startsAt: 'asc' },
-      take: REMINDER_BATCH,
+      // Una jornada completa; las ya avisadas se saltan sin volver a enviar.
+      take: APPOINTMENT_REMINDER_LIMIT,
     });
     let sent = 0;
     let failed = 0;
@@ -687,7 +707,12 @@ export class WhatsappNotifierService {
       if (ok) sent += 1;
       else failed += 1;
     }
-    return { sent, failed, day: target };
+    return {
+      sent,
+      failed,
+      day: target,
+      pending: appointments.length === APPOINTMENT_REMINDER_LIMIT,
+    };
   }
 
   /** Pide el envío y deja constancia. Devuelve si el servicio lo aceptó. */
