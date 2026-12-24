@@ -236,6 +236,60 @@ describe('Asistencia y sueldos', () => {
     ).toBe(1);
   });
 
+  it('mide las tardanzas contra el turno, con tolerancia, y las suma en el mes', async () => {
+    const base = {
+      branchId: ids.branch,
+      name: 'Turno Mañana',
+      baseSalary: '1500',
+    };
+    await post('employees', { ...base, shiftStart: '8am' }).expect(400);
+    await post('employees', {
+      ...base,
+      shiftStart: '08:00',
+      lateToleranceMin: 500,
+    }).expect(400);
+    const turno = (
+      await post('employees', {
+        ...base,
+        shiftStart: '08:00',
+        lateToleranceMin: 10,
+      }).expect(201)
+    ).body;
+    expect(turno).toMatchObject({ shiftStart: '08:00', lateToleranceMin: 10 });
+    ids.turno = turno.id as string;
+
+    const late = async (d: number, time: string) =>
+      (await mark(ids.turno!, day(d), 'PRESENT', { checkIn: time }).expect(201))
+        .body.lateMinutes as number;
+    expect(await late(10, '07:55')).toBe(0); // antes de la hora
+    expect(await late(11, '08:10')).toBe(0); // justo en la tolerancia
+    expect(await late(12, '08:11')).toBe(11); // pasó la tolerancia: cuenta todo el retraso
+    expect(await late(13, '09:30')).toBe(90);
+    // Corregir la hora recalcula la tardanza.
+    expect(await late(13, '08:00')).toBe(0);
+    expect(await late(13, '09:30')).toBe(90);
+    // Una falta no tiene tardanza.
+    expect(
+      (await mark(ids.turno, day(14), 'ABSENT').expect(201)).body.lateMinutes,
+    ).toBe(0);
+    // Sin turno nunca hay tardanza.
+    expect(
+      (
+        await mark(ids.rosa!, day(20), 'PRESENT', { checkIn: '15:00' }).expect(
+          201,
+        )
+      ).body.lateMinutes,
+    ).toBe(0);
+
+    expect(await row(ids.turno)).toMatchObject({
+      lateDays: 2,
+      lateMinutes: 101,
+    });
+    // Cambiar el turno afecta a lo que se marque desde entonces.
+    await patch(`employees/${ids.turno}`, { shiftStart: null }).expect(200);
+    expect(await late(15, '12:00')).toBe(0);
+  });
+
   it('calcula el sueldo del mes: faltas, bonos, adelantos y descuentos', async () => {
     await post('payroll/adjustments', {
       employeeId: ids.rosa,
@@ -289,7 +343,7 @@ describe('Asistencia y sueldos', () => {
       baseSalary: '3000',
       absentDays: 2,
       justifiedDays: 1,
-      presentDays: 1,
+      presentDays: 2,
       absenceDiscount: '200',
       bonuses: '100',
       advances: '300',
