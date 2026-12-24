@@ -11,9 +11,11 @@ export class EmployeesService {
 
   async list(actor: Actor, query: PageInput) {
     await this.domain.authorize(this.domain.db, actor, 'manage');
+    // Solo el personal de las sucursales a las que tiene acceso.
+    const scope = await this.domain.scope(actor);
     const items = await this.domain.db.employee.findMany({
       where: {
-        organizationId: actor.organizationId,
+        ...scope.where,
         ...(query.status === 'archived'
           ? { archivedAt: { not: null } }
           : { archivedAt: null }),
@@ -42,13 +44,14 @@ export class EmployeesService {
           baseSalary !== undefined
             ? this.domain.money(baseSalary, settings.moneyPrecision)
             : undefined;
-        if (
-          id &&
-          !(await tx.employee.findFirst({
-            where: { id, organizationId: actor.organizationId },
-          }))
-        )
-          throw new NotFoundException('Empleado no encontrado');
+        const found = id
+          ? await tx.employee.findFirst({
+              where: { id, organizationId: actor.organizationId },
+            })
+          : null;
+        if (id && !found) throw new NotFoundException('Empleado no encontrado');
+        if (found)
+          await this.domain.authorize(tx, actor, 'manage', found.branchId);
         if (
           !id &&
           !(await tx.branch.findFirst({
@@ -86,6 +89,8 @@ export class EmployeesService {
         );
         return result;
       },
+      // Dar de alta personal exige acceso a esa sucursal.
+      id ? {} : { branchId: (body as EmployeeInput).branchId },
     );
   }
 }

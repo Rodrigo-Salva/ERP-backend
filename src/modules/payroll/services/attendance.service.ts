@@ -14,17 +14,18 @@ import { ClockInput, DayQuery, MarkInput } from '../dto/payroll.input';
 export class AttendanceService {
   constructor(private readonly domain: DomainService) {}
 
-  /** Empleado activo con la zona horaria de su sede. */
+  /** Empleado activo de una sucursal a la que el usuario tiene acceso, con la zona horaria de su sede. */
   private async employee(
     tx: Prisma.TransactionClient,
-    org: string,
+    actor: Actor,
     id: string,
   ) {
     const found = await tx.employee.findFirst({
-      where: { id, organizationId: org, archivedAt: null },
+      where: { id, organizationId: actor.organizationId, archivedAt: null },
       include: { branch: { select: { timeZone: true } } },
     });
     if (!found) throw new NotFoundException('Empleado no encontrado');
+    await this.domain.authorize(tx, actor, 'manage', found.branchId);
     return found;
   }
 
@@ -67,8 +68,9 @@ export class AttendanceService {
   /** Todos los empleados activos con lo que se anotó ese día (hoy, por defecto). */
   async day(actor: Actor, query: DayQuery) {
     await this.domain.authorize(this.domain.db, actor, 'manage');
+    const scope = await this.domain.scope(actor);
     const employees = await this.domain.db.employee.findMany({
-      where: { organizationId: actor.organizationId, archivedAt: null },
+      where: { ...scope.where, archivedAt: null },
       orderBy: { name: 'asc' },
     });
     const org = await this.domain.db.organization.findUniqueOrThrow({
@@ -77,7 +79,11 @@ export class AttendanceService {
     });
     const day = query.day ?? dayKey(new Date(), org.timeZone);
     const records = await this.domain.db.attendance.findMany({
-      where: { organizationId: actor.organizationId, day },
+      where: {
+        organizationId: actor.organizationId,
+        day,
+        employeeId: { in: employees.map((e) => e.id) },
+      },
     });
     const byEmployee = new Map(records.map((r) => [r.employeeId, r]));
     return {
@@ -98,11 +104,7 @@ export class AttendanceService {
       'attendance.check-in',
       body,
       async (tx) => {
-        const employee = await this.employee(
-          tx,
-          actor.organizationId,
-          body.employeeId,
-        );
+        const employee = await this.employee(tx, actor, body.employeeId);
         const day = dayKey(new Date(), employee.branch.timeZone);
         await this.assertOpen(tx, actor.organizationId, employee.id, day);
         const existing = await tx.attendance.findFirst({
@@ -142,11 +144,7 @@ export class AttendanceService {
       'attendance.check-out',
       body,
       async (tx) => {
-        const employee = await this.employee(
-          tx,
-          actor.organizationId,
-          body.employeeId,
-        );
+        const employee = await this.employee(tx, actor, body.employeeId);
         const day = dayKey(new Date(), employee.branch.timeZone);
         const record = await tx.attendance.findFirst({
           where: {
@@ -177,11 +175,7 @@ export class AttendanceService {
       'attendance.mark',
       body,
       async (tx) => {
-        const employee = await this.employee(
-          tx,
-          actor.organizationId,
-          body.employeeId,
-        );
+        const employee = await this.employee(tx, actor, body.employeeId);
         const today = dayKey(new Date(), employee.branch.timeZone);
         if (body.day > today)
           throw new BadRequestException('No se puede anotar un día futuro');

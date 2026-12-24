@@ -127,12 +127,15 @@ export class PayrollService {
     await this.domain.authorize(this.domain.db, actor, 'manage');
     const org = actor.organizationId;
     const precision = await this.precision(this.domain.db, org);
+    const scope = await this.domain.scope(actor);
+    const monthStart = new Date(`${query.month}-01T00:00:00Z`);
     const employees = await this.domain.db.employee.findMany({
       where: {
-        organizationId: org,
-        // Quien ya cobró ese mes sigue apareciendo aunque lo hayan archivado después.
+        ...scope.where,
+        // Quien se fue durante el mes (o ya cobró) sigue apareciendo para liquidarlo.
         OR: [
           { archivedAt: null },
+          { archivedAt: { gte: monthStart } },
           { payslips: { some: { month: query.month } } },
         ],
       },
@@ -181,16 +184,11 @@ export class PayrollService {
       body,
       async (tx) => {
         const org = actor.organizationId;
-        if (
-          !(await tx.employee.findFirst({
-            where: {
-              id: body.employeeId,
-              organizationId: org,
-              archivedAt: null,
-            },
-          }))
-        )
-          throw new NotFoundException('Empleado no encontrado');
+        const employee = await tx.employee.findFirst({
+          where: { id: body.employeeId, organizationId: org },
+        });
+        if (!employee) throw new NotFoundException('Empleado no encontrado');
+        await this.domain.authorize(tx, actor, 'manage', employee.branchId);
         await this.assertUnpaid(tx, org, body.employeeId, body.month);
         const amount = this.domain.money(
           body.amount,
@@ -228,6 +226,10 @@ export class PayrollService {
           where: { id, organizationId: org },
         });
         if (!found) throw new NotFoundException('Ajuste no encontrado');
+        const owner = await tx.employee.findFirstOrThrow({
+          where: { id: found.employeeId, organizationId: org },
+        });
+        await this.domain.authorize(tx, actor, 'manage', owner.branchId);
         await this.assertUnpaid(tx, org, found.employeeId, found.month);
         await tx.payrollAdjustment.delete({ where: { id } });
         await this.domain.audit(tx, actor, 'payroll.adjust-removed', id);
@@ -245,8 +247,14 @@ export class PayrollService {
         include: { branch: { select: { timeZone: true } } },
       });
       if (!employee) throw new NotFoundException('Empleado no encontrado');
-      if (body.month > dayKey(new Date(), employee.branch.timeZone).slice(0, 7))
-        throw new BadRequestException('Ese mes todavía no empieza');
+      await this.domain.authorize(tx, actor, 'manage', employee.branchId);
+      // Al pagar se congelan faltas y ajustes: el mes tiene que haber terminado.
+      if (
+        body.month >= dayKey(new Date(), employee.branch.timeZone).slice(0, 7)
+      )
+        throw new BadRequestException(
+          'El sueldo se paga cuando el mes termina',
+        );
       // Evita pagar dos veces el mismo sueldo si llegan dos pedidos a la vez.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`payslip:${employee.id}:${body.month}`}, 0))`;
       await this.assertUnpaid(tx, org, employee.id, body.month);

@@ -48,6 +48,16 @@ export class AppointmentsCatalogService {
       body,
       async (tx) => {
         const { archived, price, ...rest } = body as ServicePatch;
+        if (price !== undefined)
+          this.domain.money(
+            price,
+            (
+              await tx.organization.findUniqueOrThrow({
+                where: { id: actor.organizationId },
+                select: { moneyPrecision: true },
+              })
+            ).moneyPrecision,
+          );
         if (
           id &&
           !(await tx.service.findFirst({
@@ -103,11 +113,20 @@ export class AppointmentsCatalogService {
     return { items, page: query.page, limit: query.limit };
   }
 
-  saveProfessional(
+  async saveProfessional(
     actor: Actor,
     body: ProfessionalInput | ProfessionalPatch,
     id?: string,
   ) {
+    // La sede decide quién puede tocarlo: un gerente de otra sede no.
+    const existing = id
+      ? await this.domain.db.professional.findFirst({
+          where: { id, organizationId: actor.organizationId },
+          select: { branchId: true },
+        })
+      : null;
+    if (id && !existing)
+      throw new NotFoundException('Profesional no encontrado');
     return this.domain.run(
       actor,
       'manage',
@@ -178,6 +197,9 @@ export class AppointmentsCatalogService {
           result.id,
         );
         return result;
+      },
+      {
+        branchId: existing?.branchId ?? (body as ProfessionalInput).branchId,
       },
     );
   }
