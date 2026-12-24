@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -130,7 +131,13 @@ export class RecipesService {
       );
       if (body.yield !== undefined)
         this.domain.quantity(body.yield, output.product.unit.precision);
-      if (body.ingredients) await this.check(tx, actor, body.ingredients);
+      if (body.ingredients) {
+        if (body.ingredients.some((i) => i.variantId === outputVariantId))
+          throw new BadRequestException(
+            'El producto terminado no puede ser su propio insumo',
+          );
+        await this.check(tx, actor, body.ingredients);
+      }
 
       if (!id) {
         const input = body as RecipeInput;

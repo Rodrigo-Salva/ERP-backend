@@ -3,7 +3,7 @@ import { Actor } from '../../../common/domain/domain.service';
 import { Prisma } from '../../../generated/prisma/client';
 
 export type DeliveryEventKind =
-  'ASSIGNED' | 'ON_THE_WAY' | 'FAILED' | 'DELIVERED';
+  'ASSIGNED' | 'ON_THE_WAY' | 'FAILED' | 'DELIVERED' | 'CANCELLED';
 
 /** Anota cada paso de un pedido a domicilio; lo usan reparto, separados y ventas. */
 @Injectable()

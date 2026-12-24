@@ -345,6 +345,14 @@ export class LayawaysService {
           where: { id },
           data: { status: 'CANCELLED' },
         });
+        if (found.delivery)
+          await this.deliveryEvents.record(
+            tx,
+            actor,
+            id,
+            'CANCELLED',
+            found.courierId,
+          );
         await this.domain.audit(tx, actor, 'layaway.cancelled', id, {
           refunded: paid,
         });
