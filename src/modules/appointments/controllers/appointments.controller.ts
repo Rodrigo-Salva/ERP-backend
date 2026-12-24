@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -9,7 +10,7 @@ import {
   Query,
   Req,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiHeader, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import {
@@ -28,6 +29,8 @@ import {
   availabilityQuery,
   CancelInput,
   cancelSchema,
+  ChargeInput,
+  chargeSchema,
   ProfessionalInput,
   professionalPatch,
   ProfessionalPatch,
@@ -168,6 +171,19 @@ export class AppointmentsController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.appointments.complete(actor(req, org), id);
+  }
+
+  @Post('appointments/:id/charge')
+  @InputDocs(chargeSchema)
+  @ApiHeader({ name: 'Idempotency-Key', required: true })
+  charge(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(chargeSchema)) body: ChargeInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.appointments.charge(actor(req, org), id, body, key);
   }
 
   @Post('appointments/:id/no-show')

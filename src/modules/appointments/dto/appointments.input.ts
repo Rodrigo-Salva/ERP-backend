@@ -86,6 +86,17 @@ export const availabilityQuery = z
     exceptId: uuid.optional(),
   })
   .strict();
+export const chargeSchema = z
+  .object({
+    methodId: uuid,
+    /** Por defecto, el precio del servicio al agendar. */
+    amount: amount.optional(),
+    /** Número de operación, si el medio de pago lo exige. */
+    reference: z.string().trim().min(3).max(60).optional(),
+    /** Caja abierta que recibe el efectivo; obligatoria si el medio es efectivo. */
+    cashSessionId: uuid.optional(),
+  })
+  .strict();
 export const remindSchema = z.object({ day: z.iso.date().optional() }).strict();
 
 export type ServiceInput = z.infer<typeof serviceSchema>;
@@ -97,4 +108,5 @@ export type RescheduleInput = z.infer<typeof rescheduleSchema>;
 export type CancelInput = z.infer<typeof cancelSchema>;
 export type AppointmentQuery = z.infer<typeof appointmentQuery>;
 export type AvailabilityQuery = z.infer<typeof availabilityQuery>;
+export type ChargeInput = z.infer<typeof chargeSchema>;
 export type RemindInput = z.infer<typeof remindSchema>;

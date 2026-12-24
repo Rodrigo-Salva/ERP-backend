@@ -7,11 +7,13 @@ import {
 import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { dayBounds, localClock, zonedTime } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
+import { CashService } from '../../cash/services/cash.service';
 import {
   AppointmentInput,
   AppointmentQuery,
   AvailabilityQuery,
   CancelInput,
+  ChargeInput,
   RescheduleInput,
 } from '../dto/appointments.input';
 
@@ -34,7 +36,10 @@ interface Hours {
 /** Agenda: horarios libres, citas y sus estados. */
 @Injectable()
 export class AppointmentsService {
-  constructor(private readonly domain: DomainService) {}
+  constructor(
+    private readonly domain: DomainService,
+    private readonly cash: CashService,
+  ) {}
 
   private async zone(
     db: Prisma.TransactionClient,
@@ -341,6 +346,95 @@ export class AppointmentsService {
       ACTIVE,
       { status: 'CANCELLED', cancelReason: body.reason ?? null },
       'appointment.cancelled',
+    );
+  }
+
+  /**
+   * Cobra la cita: el efectivo entra a la caja abierta y cualquier otro medio queda anotado.
+   * Cobrar también la da por atendida. No genera una venta del punto de venta.
+   */
+  async charge(actor: Actor, id: string, body: ChargeInput, key?: string) {
+    const found = await this.existing(actor, id);
+    return this.domain.run(
+      actor,
+      'sell',
+      `appointment.charge:${id}`,
+      body,
+      async (tx) => {
+        const current = await tx.appointment.findFirstOrThrow({
+          where: { id, organizationId: actor.organizationId },
+          include: { customer: { select: { name: true } } },
+        });
+        if (current.paidAt)
+          throw new ConflictException('Esta cita ya se cobró');
+        if (!['SCHEDULED', 'CONFIRMED', 'COMPLETED'].includes(current.status))
+          throw new ConflictException(
+            'No se puede cobrar una cita cancelada o a la que no asistieron',
+          );
+        const method = await tx.paymentMethod.findFirst({
+          where: {
+            id: body.methodId,
+            organizationId: actor.organizationId,
+            archivedAt: null,
+          },
+        });
+        if (!method) throw new NotFoundException('Medio de pago no encontrado');
+        if (method.requiresReference && !body.reference)
+          throw new BadRequestException(
+            `${method.name} requiere el número de operación`,
+          );
+        const settings = await tx.organization.findUniqueOrThrow({
+          where: { id: actor.organizationId },
+          select: { moneyPrecision: true },
+        });
+        const amount = this.domain.money(
+          body.amount ?? current.price,
+          settings.moneyPrecision,
+        );
+        if (amount.lte(0))
+          throw new BadRequestException('El cobro debe ser mayor que cero');
+        if (method.isCash) {
+          if (!body.cashSessionId)
+            throw new BadRequestException(
+              'Para cobrar en efectivo elige la caja abierta',
+            );
+          const session = await this.cash.session(
+            tx,
+            actor,
+            body.cashSessionId,
+          );
+          if (session.branchId !== current.branchId)
+            throw new BadRequestException(
+              'La caja pertenece a otra sucursal que la cita',
+            );
+          await this.cash.movement(
+            tx,
+            actor,
+            session.id,
+            amount,
+            'APPOINTMENT',
+            current.id,
+            `Cita: ${current.serviceName} · ${current.customer.name}`,
+          );
+        }
+        const updated = await tx.appointment.update({
+          where: { id },
+          data: {
+            status: 'COMPLETED',
+            paidAt: new Date(),
+            paidAmount: amount,
+            paymentMethodId: method.id,
+            paymentMethodName: method.name,
+            paymentReference: body.reference ?? null,
+          },
+        });
+        await this.domain.audit(tx, actor, 'appointment.charged', id, {
+          amount,
+          method: method.code,
+        });
+        return updated;
+      },
+      { branchId: found.branchId, idempotent: true, key },
     );
   }
 
