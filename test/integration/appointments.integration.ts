@@ -410,6 +410,154 @@ describe('Citas y reservas', () => {
     await patch(`professionals/${ids.ana}`, { archived: true }).expect(409);
   });
 
+  it('cobra la cita: el efectivo entra a la caja, otros medios quedan anotados, y no se cobra dos veces', async () => {
+    const tuesday = nextDay(2);
+    const keyed = (resource: string, body: Body, key: string = randomUUID()) =>
+      request(http)
+        .post(path(resource))
+        .auth(shop.token, { type: 'bearer' })
+        .set('Idempotency-Key', key)
+        .send(body);
+    const cash = await prisma.paymentMethod.findFirstOrThrow({
+      where: { organizationId: shop.org, isCash: true },
+    });
+    const yape = await prisma.paymentMethod.create({
+      data: {
+        organizationId: shop.org,
+        code: 'YAPE_CITAS',
+        name: 'Yape',
+        requiresReference: true,
+      },
+    });
+    const register = await prisma.cashRegister.findFirstOrThrow({
+      where: { organizationId: shop.org },
+    });
+    const session = (
+      await keyed('cash-sessions', {
+        cashRegisterId: register.id,
+        opening: '0.00',
+      }).expect(201)
+    ).body.id as string;
+    const movements = (reference: string) =>
+      prisma.cashMovement.findMany({
+        where: {
+          organizationId: shop.org,
+          referenceId: reference,
+          kind: 'APPOINTMENT',
+        },
+      });
+
+    const first = (await book('09:00', tuesday).expect(201)).body;
+    // Validaciones antes de cobrar.
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: cash.id,
+    }).expect(400); // falta la caja
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: yape.id,
+    }).expect(400); // falta el número de operación
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: randomUUID(),
+    }).expect(404);
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: session,
+      amount: '0',
+    }).expect(400);
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: randomUUID(),
+    }).expect(404);
+    expect(await movements(first.id)).toHaveLength(0);
+
+    // Efectivo: cobra el precio del servicio, marca atendida y suma a la caja.
+    const key = randomUUID();
+    const paid = (
+      await keyed(
+        `appointments/${first.id}/charge`,
+        { methodId: cash.id, cashSessionId: session },
+        key,
+      ).expect(201)
+    ).body;
+    expect(paid).toMatchObject({
+      status: 'COMPLETED',
+      paidAmount: '50',
+      paymentMethodName: cash.name,
+    });
+    expect(paid.paidAt).not.toBeNull();
+    const cashMoves = await movements(first.id);
+    expect(cashMoves).toHaveLength(1);
+    expect(cashMoves[0]!.amount.toString()).toBe('50');
+    expect(cashMoves[0]!.cashSessionId).toBe(session);
+
+    // Reintentar con la misma clave devuelve lo mismo sin duplicar el ingreso; con otra clave, ya está cobrada.
+    const again = await keyed(
+      `appointments/${first.id}/charge`,
+      { methodId: cash.id, cashSessionId: session },
+      key,
+    ).expect(201);
+    expect(again.body.id).toBe(first.id);
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: session,
+    }).expect(409);
+    expect(await movements(first.id)).toHaveLength(1);
+
+    // Medio sin efectivo, con otro monto y número de operación: no toca la caja.
+    const second = (await book('10:00', tuesday).expect(201)).body;
+    await post(`appointments/${second.id}/confirm`).expect(201);
+    const yapePaid = (
+      await keyed(`appointments/${second.id}/charge`, {
+        methodId: yape.id,
+        amount: '45.50',
+        reference: 'OP-123456',
+      }).expect(201)
+    ).body;
+    expect(yapePaid).toMatchObject({
+      status: 'COMPLETED',
+      paidAmount: '45.5',
+      paymentMethodName: 'Yape',
+      paymentReference: 'OP-123456',
+    });
+    expect(await movements(second.id)).toHaveLength(0);
+
+    // Una cita cancelada no se cobra; una atendida sin cobrar sí.
+    const third = (await book('11:00', tuesday).expect(201)).body;
+    await post(`appointments/${third.id}/cancel`).expect(201);
+    await keyed(`appointments/${third.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: session,
+    }).expect(409);
+    const fourth = (await book('11:30', tuesday).expect(201)).body;
+    await post(`appointments/${fourth.id}/complete`).expect(201);
+    await keyed(`appointments/${fourth.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: session,
+    }).expect(201);
+
+    // La agenda muestra lo cobrado, y la caja suma 50 + 50 = 100 en efectivo.
+    const listed = (
+      await get(
+        `appointments?fromDay=${tuesday}&toDay=${tuesday}&professionalId=${ids.ana}`,
+      ).expect(200)
+    ).body.items as Body[];
+    expect(listed.find((a) => a.id === second.id)).toMatchObject({
+      paidAmount: '45.5',
+    });
+    const sum = await prisma.cashMovement.aggregate({
+      where: { organizationId: shop.org, kind: 'APPOINTMENT' },
+      _sum: { amount: true },
+    });
+    expect(sum._sum.amount!.toString()).toBe('100');
+
+    // Otra tienda no puede cobrar esta cita.
+    await request(http)
+      .post(path(`appointments/${first.id}/charge`, rival.org))
+      .auth(rival.token, { type: 'bearer' })
+      .set('Idempotency-Key', randomUUID())
+      .send({ methodId: cash.id })
+      .expect(404);
+  });
+
   it('exige sesión y no mezcla la agenda con la de otra tienda', async () => {
     await request(http)
       .get(path('appointments?fromDay=2027-01-04&toDay=2027-01-04'))
