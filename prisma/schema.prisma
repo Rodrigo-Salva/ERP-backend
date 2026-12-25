@@ -62,6 +62,7 @@ model Supplier {
   email                  String?           @db.VarChar(254)
   phone                  String?           @db.VarChar(40)
   address                String?           @db.VarChar(300)
+  paymentTermDays        Int               @default(0)
   archivedAt             DateTime?         @db.Timestamptz(3)
   createdAt              DateTime          @default(now()) @db.Timestamptz(3)
   updatedAt              DateTime          @updatedAt @db.Timestamptz(3)
@@ -374,6 +375,7 @@ model GoodsReceipt {
   branch          Branch        @relation("GoodsReceipt_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "GoodsReceipt_branch_fkey")
   actor           User          @relation("GoodsReceipt_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "GoodsReceipt_actorId_fkey")
   credit          Decimal       @default(0) @db.Decimal(18, 4)
+  dueOn           DateTime?     @db.Date
 
   @@index([organizationId, branchId, createdAt])
 }
@@ -492,38 +494,39 @@ model CashMovement {
 }
 
 model Sale {
-  couponId        String?      @db.Uuid
-  coupon          Coupon?      @relation("Sale_coupon_fkey", fields: [organizationId, couponId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_coupon_fkey")
-  id              String       @id @default(uuid()) @db.Uuid
-  organizationId  String       @db.Uuid
-  branchId        String       @db.Uuid
-  warehouseId     String       @db.Uuid
-  cashSessionId   String       @db.Uuid
-  customerId      String?      @db.Uuid
-  actorId         String       @db.Uuid
-  folio           String?      @db.VarChar(50)
-  status          String       @default("DRAFT") @db.VarChar(20)
-  currency        String       @db.Char(3)
+  couponId        String?       @db.Uuid
+  coupon          Coupon?       @relation("Sale_coupon_fkey", fields: [organizationId, couponId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_coupon_fkey")
+  id              String        @id @default(uuid()) @db.Uuid
+  organizationId  String        @db.Uuid
+  branchId        String        @db.Uuid
+  warehouseId     String        @db.Uuid
+  cashSessionId   String        @db.Uuid
+  customerId      String?       @db.Uuid
+  actorId         String        @db.Uuid
+  folio           String?       @db.VarChar(50)
+  status          String        @default("DRAFT") @db.VarChar(20)
+  currency        String        @db.Char(3)
   moneyPrecision  Int
-  taxRate         Decimal      @db.Decimal(7, 4)
+  taxRate         Decimal       @db.Decimal(7, 4)
   taxIncluded     Boolean
-  gross           Decimal      @default(0) @db.Decimal(18, 4)
-  discount        Decimal      @default(0) @db.Decimal(18, 4)
-  tax             Decimal      @default(0) @db.Decimal(18, 4)
-  total           Decimal      @default(0) @db.Decimal(18, 4)
-  change          Decimal      @default(0) @db.Decimal(18, 4)
-  credit          Decimal      @default(0) @db.Decimal(18, 4)
+  gross           Decimal       @default(0) @db.Decimal(18, 4)
+  discount        Decimal       @default(0) @db.Decimal(18, 4)
+  tax             Decimal       @default(0) @db.Decimal(18, 4)
+  total           Decimal       @default(0) @db.Decimal(18, 4)
+  change          Decimal       @default(0) @db.Decimal(18, 4)
+  credit          Decimal       @default(0) @db.Decimal(18, 4)
   storeSnapshot   Json
-  confirmedAt     DateTime?    @db.Timestamptz(3)
-  createdAt       DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime     @updatedAt @db.Timestamptz(3)
+  confirmedAt     DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
   lines           SaleLine[]
   payments        Payment[]
-  warehouse       Warehouse    @relation("Sale_warehouse_fkey", fields: [organizationId, branchId, warehouseId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_warehouse_fkey")
-  session         CashSession  @relation("Sale_session_fkey", fields: [organizationId, cashSessionId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_session_fkey")
-  customer        Customer?    @relation("Sale_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_customer_fkey")
-  actor           User         @relation("Sale_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_actorId_fkey")
-  saleReturn_sale SaleReturn[] @relation("SaleReturn_sale_fkey")
+  warehouse       Warehouse     @relation("Sale_warehouse_fkey", fields: [organizationId, branchId, warehouseId], references: [organizationId, branchId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_warehouse_fkey")
+  session         CashSession   @relation("Sale_session_fkey", fields: [organizationId, cashSessionId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_session_fkey")
+  customer        Customer?     @relation("Sale_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_customer_fkey")
+  actor           User          @relation("Sale_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_actorId_fkey")
+  saleReturn_sale SaleReturn[]  @relation("SaleReturn_sale_fkey")
+  appointments    Appointment[] @relation("Appointment_sale_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, folio])
@@ -722,6 +725,8 @@ model Organization {
   whatsappOwnerAlerts            Boolean             @default(false)
   whatsappOwnerPhone             String?             @db.VarChar(40)
   allowNegativeStock             Boolean             @default(false)
+  /// No vender un artículo mientras tenga unidades vencidas sin dar de baja.
+  blockExpiredSales              Boolean             @default(false)
   receiptPrefix                  String              @default("V") @db.VarChar(12)
   id                             String              @id @default(uuid()) @db.Uuid
   name                           String              @db.VarChar(160)
@@ -864,6 +869,7 @@ model User {
   purchaseReturns         PurchaseReturn[]    @relation("PurchaseReturn_actorId_fkey")
   payrollAdjustments      PayrollAdjustment[] @relation("PayrollAdjustment_actorId_fkey")
   payslips                Payslip[]           @relation("Payslip_actorId_fkey")
+  employees               Employee[]          @relation("Employee_userId_fkey")
 }
 
 model Membership {
@@ -948,6 +954,8 @@ model Product {
   categoryId        String?          @db.Uuid
   unitId            String           @db.Uuid
   lowStockThreshold Decimal          @default(0) @db.Decimal(18, 3)
+  /// Servicio vendible (corte, consulta): se cobra como un artículo pero no tiene existencias.
+  isService         Boolean          @default(false)
   imageUpdatedAt    DateTime?        @db.Timestamptz(3)
   image             ProductImage?    @relation("ProductImage_product_fkey")
   createdAt         DateTime         @default(now()) @db.Timestamptz(3)
@@ -982,6 +990,7 @@ model ProductVariant {
   inventoryMovement_variant InventoryMovement[]   @relation("InventoryMovement_variant_fkey")
   purchaseOrderLine_variant PurchaseOrderLine[]   @relation("PurchaseOrderLine_variant_fkey")
   saleLine_variant          SaleLine[]            @relation("SaleLine_variant_fkey")
+  services                  Service[]             @relation("Service_variant_fkey")
   presentations             ProductPresentation[] @relation("ProductPresentation_variant_fkey")
   wholesalePrice            Decimal?              @db.Decimal(18, 4)
   wholesaleMinQty           Decimal?              @db.Decimal(18, 3)
@@ -1152,15 +1161,18 @@ model ProductionRun {
 
 /// Servicio que se agenda (corte, consulta, revisión): su duración y su precio.
 model Service {
-  id             String        @id @default(uuid()) @db.Uuid
-  organizationId String        @db.Uuid
-  name           String        @db.VarChar(120)
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  name           String          @db.VarChar(120)
   durationMin    Int
-  price          Decimal       @db.Decimal(18, 4)
-  archivedAt     DateTime?     @db.Timestamptz(3)
-  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
-  appointments   Appointment[] @relation("Appointment_service_fkey")
+  price          Decimal         @db.Decimal(18, 4)
+  /// Artículo de servicio con el que se factura (se crea al cobrar la primera cita).
+  variantId      String?         @db.Uuid
+  archivedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime        @updatedAt @db.Timestamptz(3)
+  appointments   Appointment[]   @relation("Appointment_service_fkey")
+  variant        ProductVariant? @relation("Service_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Service_variant_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, name])
@@ -1183,6 +1195,7 @@ model Professional {
   updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
   branch         Branch        @relation("Professional_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Professional_branch_fkey")
   appointments   Appointment[] @relation("Appointment_professional_fkey")
+  employees      Employee[]    @relation("Employee_professional_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, name])
@@ -1210,6 +1223,9 @@ model Appointment {
   paymentMethodId   String?        @db.Uuid
   paymentMethodName String?        @db.VarChar(80)
   paymentReference  String?        @db.VarChar(60)
+  /// Venta que generó el cobro (las citas cobradas antes de existir esta función no la tienen).
+  saleId            String?        @db.Uuid
+  sale              Sale?          @relation("Appointment_sale_fkey", fields: [organizationId, saleId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_sale_fkey")
   createdAt         DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt         DateTime       @updatedAt @db.Timestamptz(3)
   paymentMethod     PaymentMethod? @relation("Appointment_paymentMethod_fkey", fields: [organizationId, paymentMethodId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_paymentMethod_fkey")
@@ -1220,29 +1236,42 @@ model Appointment {
   actor             User           @relation("Appointment_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Appointment_actorId_fkey")
 
   @@unique([organizationId, id])
+  @@index([organizationId, saleId], map: "Appointment_sale_idx")
   @@index([organizationId, professionalId, startsAt], map: "Appointment_professional_idx")
   @@index([organizationId, branchId, startsAt], map: "Appointment_branch_idx")
 }
 
 /// Persona que trabaja en la tienda (no necesariamente usa el sistema). Sueldo mensual base.
 model Employee {
-  id               String              @id @default(uuid()) @db.Uuid
-  organizationId   String              @db.Uuid
-  branchId         String              @db.Uuid
-  name             String              @db.VarChar(160)
-  phone            String?             @db.VarChar(40)
-  position         String?             @db.VarChar(80)
-  baseSalary       Decimal             @db.Decimal(18, 4)
+  id                 String              @id @default(uuid()) @db.Uuid
+  organizationId     String              @db.Uuid
+  branchId           String              @db.Uuid
+  name               String              @db.VarChar(160)
+  phone              String?             @db.VarChar(40)
+  position           String?             @db.VarChar(80)
+  baseSalary         Decimal             @db.Decimal(18, 4)
   /// Hora de entrada de su turno (HH:MM, hora de la sede); sin ella no se miden tardanzas.
-  shiftStart       String?             @db.VarChar(5)
-  lateToleranceMin Int                 @default(5)
-  archivedAt       DateTime?           @db.Timestamptz(3)
-  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
-  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
-  branch           Branch              @relation("Employee_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_branch_fkey")
-  attendances      Attendance[]        @relation("Attendance_employee_fkey")
-  adjustments      PayrollAdjustment[] @relation("PayrollAdjustment_employee_fkey")
-  payslips         Payslip[]           @relation("Payslip_employee_fkey")
+  shiftStart         String?             @db.VarChar(5)
+  lateToleranceMin   Int                 @default(5)
+  /// Turnos por día de la semana (0 = domingo): {"1":{"start":"08:00","end":"17:00"}}. Los días que faltan son de descanso.
+  shifts             Json?
+  /// Multiplicador de la hora extra (1.25, 1.5…); 0 = las horas extra no se pagan.
+  overtimeMultiplier Decimal             @default(0) @db.Decimal(4, 2)
+  /// Horas de una jornada normal: con ellas se calcula lo que vale una hora del sueldo.
+  dailyHours         Decimal             @default(8) @db.Decimal(4, 2)
+  /// % de comisión sobre lo que atiende (profesional vinculado) o vende (usuario vinculado).
+  commissionRate     Decimal             @default(0) @db.Decimal(7, 4)
+  professionalId     String?             @db.Uuid
+  userId             String?             @db.Uuid
+  professional       Professional?       @relation("Employee_professional_fkey", fields: [organizationId, professionalId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_professional_fkey")
+  user               User?               @relation("Employee_userId_fkey", fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_userId_fkey")
+  archivedAt         DateTime?           @db.Timestamptz(3)
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @db.Timestamptz(3)
+  branch             Branch              @relation("Employee_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Employee_branch_fkey")
+  attendances        Attendance[]        @relation("Attendance_employee_fkey")
+  adjustments        PayrollAdjustment[] @relation("PayrollAdjustment_employee_fkey")
+  payslips           Payslip[]           @relation("Payslip_employee_fkey")
 
   @@unique([organizationId, id])
   @@index([organizationId, branchId, name])
@@ -1250,19 +1279,21 @@ model Employee {
 
 /// Asistencia de un empleado en un día (AAAA-MM-DD en la zona de su sede): presente, falta o falta justificada.
 model Attendance {
-  id             String    @id @default(uuid()) @db.Uuid
-  organizationId String    @db.Uuid
-  employeeId     String    @db.Uuid
-  day            String    @db.VarChar(10)
-  status         String    @default("PRESENT") @db.VarChar(10)
-  checkIn        DateTime? @db.Timestamptz(3)
-  checkOut       DateTime? @db.Timestamptz(3)
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  employeeId      String    @db.Uuid
+  day             String    @db.VarChar(10)
+  status          String    @default("PRESENT") @db.VarChar(10)
+  checkIn         DateTime? @db.Timestamptz(3)
+  checkOut        DateTime? @db.Timestamptz(3)
   /// Minutos de retraso respecto al turno (0 si llegó a tiempo, dentro de la tolerancia o sin turno).
-  lateMinutes    Int       @default(0)
-  note           String?   @db.VarChar(300)
-  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
-  employee       Employee  @relation("Attendance_employee_fkey", fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Attendance_employee_fkey")
+  lateMinutes     Int       @default(0)
+  /// Minutos trabajados después de la hora de salida del turno (o todo el día si descansaba).
+  overtimeMinutes Int       @default(0)
+  note            String?   @db.VarChar(300)
+  createdAt       DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @db.Timestamptz(3)
+  employee        Employee  @relation("Attendance_employee_fkey", fields: [organizationId, employeeId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Attendance_employee_fkey")
 
   @@unique([organizationId, employeeId, day])
   @@index([organizationId, day])
@@ -1295,6 +1326,11 @@ model Payslip {
   absentDays      Int
   absenceDiscount Decimal  @db.Decimal(18, 4)
   bonuses         Decimal  @db.Decimal(18, 4)
+  /// Comisión del mes y la venta sobre la que se calculó.
+  commission      Decimal  @default(0) @db.Decimal(18, 4)
+  overtimeMinutes Int      @default(0)
+  overtime        Decimal  @default(0) @db.Decimal(18, 4)
+  commissionBase  Decimal  @default(0) @db.Decimal(18, 4)
   advances        Decimal  @db.Decimal(18, 4)
   deductions      Decimal  @db.Decimal(18, 4)
   net             Decimal  @db.Decimal(18, 4)
