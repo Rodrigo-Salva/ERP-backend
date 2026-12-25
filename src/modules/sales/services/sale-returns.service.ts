@@ -103,7 +103,8 @@ export class SaleReturnsService {
         lineId: line.id,
         variantId: line.variantId,
         quantity: quantity.toString(),
-        restock: input.restock,
+        // Un servicio ya prestado no vuelve a ningún estante.
+        restock: input.restock && !variant.product.isService,
         gross,
         discount,
         tax,

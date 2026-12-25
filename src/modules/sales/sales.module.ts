@@ -38,5 +38,6 @@ import { SalesController } from './controllers/sales.controller';
     LayawaysService,
     CouponsService,
   ],
+  exports: [SalesService],
 })
 export class SalesModule {}

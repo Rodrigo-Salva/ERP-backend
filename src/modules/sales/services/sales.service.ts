@@ -12,6 +12,7 @@ import {
   Organization,
   Prisma,
 } from '../../../generated/prisma/client';
+import { ExpiryService } from '../../inventory/services/expiry.service';
 import { InventoryService } from '../../inventory/services/inventory.service';
 import { DeliveryEventsService } from '../../deliveries/services/delivery-events.service';
 import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
@@ -67,6 +68,7 @@ export class SalesService {
   constructor(
     private readonly domain: DomainService,
     private readonly inventory: InventoryService,
+    private readonly expiry: ExpiryService,
     private readonly cash: CashService,
     private readonly documents: SaleDocumentsService,
     private readonly combos: CombosService,
@@ -221,80 +223,75 @@ export class SalesService {
     }));
   }
   create(actor: Actor, body: SaleInput) {
-    return this.domain.run(
-      actor,
-      'sell',
-      'sale.create',
-      body,
-      async (tx, member) => {
-        const warehouse = await this.domain.warehouse(
-          tx,
-          actor,
-          body.warehouseId,
-        );
-        const cash = await this.cash.session(tx, actor, body.cashSessionId);
-        if (cash.branchId !== warehouse.branchId)
-          throw new BadRequestException(
-            'Caja y almacén deben pertenecer a la misma sucursal',
-          );
-        if (
-          body.customerId &&
-          !(await tx.customer.findFirst({
-            where: {
-              id: body.customerId,
-              organizationId: actor.organizationId,
-              archivedAt: null,
-            },
-          }))
-        )
-          throw new NotFoundException('Cliente no encontrado');
-        const settings = await tx.organization.findUniqueOrThrow({
-          where: { id: actor.organizationId },
-        });
-        const coupon = body.couponCode
-          ? await this.coupons.redeemable(
-              tx,
-              actor.organizationId,
-              body.couponCode,
-            )
-          : null;
-        const lines = await this.priceLines(
-          tx,
-          actor,
-          member,
-          body.lines,
-          settings,
-          body.customerId,
-          coupon?.percent,
-        );
-        const created = await tx.sale.create({
-          data: {
-            couponId: coupon?.id,
-            organizationId: actor.organizationId,
-            branchId: warehouse.branchId,
-            warehouseId: warehouse.id,
-            cashSessionId: cash.id,
-            customerId: body.customerId,
-            actorId: actor.userId,
-            currency: settings.currency,
-            moneyPrecision: settings.moneyPrecision,
-            taxRate: settings.taxRate,
-            taxIncluded: settings.taxIncluded,
-            storeSnapshot: { name: settings.name, timeZone: settings.timeZone },
-            ...this.documents.totals(lines),
-          },
-        });
-        await tx.saleLine.createMany({
-          data: lines.map((line) => ({ ...line, saleId: created.id })),
-        });
-        const sale = await tx.sale.findUniqueOrThrow({
-          where: { id: created.id },
-          include: includeSale,
-        });
-        await this.domain.audit(tx, actor, 'sale.created', sale.id);
-        return this.documents.view(sale, this.domain.costs(member));
-      },
+    return this.domain.run(actor, 'sell', 'sale.create', body, (tx, member) =>
+      this.createIn(tx, actor, member, body),
     );
+  }
+  /** Crea el borrador dentro de una transacción ya abierta (la usan las citas al cobrar). */
+  async createIn(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    member: Membership,
+    body: SaleInput,
+  ) {
+    const warehouse = await this.domain.warehouse(tx, actor, body.warehouseId);
+    const cash = await this.cash.session(tx, actor, body.cashSessionId);
+    if (cash.branchId !== warehouse.branchId)
+      throw new BadRequestException(
+        'Caja y almacén deben pertenecer a la misma sucursal',
+      );
+    if (
+      body.customerId &&
+      !(await tx.customer.findFirst({
+        where: {
+          id: body.customerId,
+          organizationId: actor.organizationId,
+          archivedAt: null,
+        },
+      }))
+    )
+      throw new NotFoundException('Cliente no encontrado');
+    const settings = await tx.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+    });
+    const coupon = body.couponCode
+      ? await this.coupons.redeemable(tx, actor.organizationId, body.couponCode)
+      : null;
+    const lines = await this.priceLines(
+      tx,
+      actor,
+      member,
+      body.lines,
+      settings,
+      body.customerId,
+      coupon?.percent,
+    );
+    const created = await tx.sale.create({
+      data: {
+        couponId: coupon?.id,
+        organizationId: actor.organizationId,
+        branchId: warehouse.branchId,
+        warehouseId: warehouse.id,
+        cashSessionId: cash.id,
+        customerId: body.customerId,
+        actorId: actor.userId,
+        currency: settings.currency,
+        moneyPrecision: settings.moneyPrecision,
+        taxRate: settings.taxRate,
+        taxIncluded: settings.taxIncluded,
+        storeSnapshot: { name: settings.name, timeZone: settings.timeZone },
+        ...this.documents.totals(lines),
+      },
+    });
+    await tx.saleLine.createMany({
+      data: lines.map((line) => ({ ...line, saleId: created.id })),
+    });
+    const sale = await tx.sale.findUniqueOrThrow({
+      where: { id: created.id },
+      include: includeSale,
+    });
+    await this.domain.audit(tx, actor, 'sale.created', sale.id);
+    return this.documents.view(sale, this.domain.costs(member));
   }
   async confirm(actor: Actor, id: string, body: ConfirmInput, key?: string) {
     const original = await this.documents.document(actor, id);
@@ -303,22 +300,37 @@ export class SalesService {
       'sell',
       `sale.confirm:${id}`,
       body,
-      async (tx, member) => {
-        const { sale } = await this.documents.document(actor, id, tx);
-        if (sale.status !== 'DRAFT')
-          throw new ConflictException('La venta ya fue confirmada o cancelada');
-        await this.cash.session(tx, actor, sale.cashSessionId);
-        const settings = await tx.organization.findUniqueOrThrow({
-          where: { id: actor.organizationId },
-        });
-        const branch = await tx.branch.findUniqueOrThrow({
-          where: { id: sale.branchId },
-        });
-        const totals = [];
-        // Lo apartado para otros clientes no se puede vender a un tercero.
-        const held = await tx.$queryRaw<
-          Array<{ variantId: string; quantity: string }>
-        >`
+      (tx, member) => this.confirmIn(tx, actor, member, id, body),
+      { branchId: original.sale.branchId, idempotent: true, key },
+    );
+    // Con la venta ya confirmada, avisos opcionales por WhatsApp (nunca la afectan).
+    await this.whatsapp.saleReceipt(actor, id);
+    await this.whatsapp.lowStockAfterSale(actor, id);
+    return confirmed;
+  }
+  /** Confirma la venta dentro de una transacción ya abierta (también la usan las citas). */
+  async confirmIn(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    member: Membership,
+    id: string,
+    body: ConfirmInput,
+  ) {
+    const { sale } = await this.documents.document(actor, id, tx);
+    if (sale.status !== 'DRAFT')
+      throw new ConflictException('La venta ya fue confirmada o cancelada');
+    await this.cash.session(tx, actor, sale.cashSessionId);
+    const settings = await tx.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+    });
+    const branch = await tx.branch.findUniqueOrThrow({
+      where: { id: sale.branchId },
+    });
+    const totals = [];
+    // Lo apartado para otros clientes no se puede vender a un tercero.
+    const held = await tx.$queryRaw<
+      Array<{ variantId: string; quantity: string }>
+    >`
           SELECT l->>'variantId' AS "variantId",
             SUM((l->>'quantity')::numeric * COALESCE((l->>'factor')::numeric, 1))::text AS quantity
           FROM "Layaway" y, jsonb_array_elements(y.lines) l
@@ -326,113 +338,126 @@ export class SalesService {
             AND y."warehouseId"=${sale.warehouseId}::uuid AND y.status='OPEN'
             AND (${body.layawayId ?? null}::uuid IS NULL OR y.id <> ${body.layawayId ?? null}::uuid)
           GROUP BY 1`;
-        if (held.length && !settings.allowNegativeStock) {
-          const reserved = new Map(
-            held.map((h) => [h.variantId, new Prisma.Decimal(h.quantity)]),
+    if (held.length && !settings.allowNegativeStock) {
+      const reserved = new Map(
+        held.map((h) => [h.variantId, new Prisma.Decimal(h.quantity)]),
+      );
+      const wanted = new Map<string, Prisma.Decimal>();
+      for (const line of sale.lines)
+        wanted.set(
+          line.variantId,
+          (wanted.get(line.variantId) ?? new Prisma.Decimal(0)).plus(
+            line.quantity.mul(line.factor),
+          ),
+        );
+      for (const [variantId, quantity] of wanted) {
+        const hold = reserved.get(variantId);
+        if (!hold) continue;
+        const balance = await tx.inventoryBalance.findUnique({
+          where: {
+            organizationId_warehouseId_variantId: {
+              organizationId: actor.organizationId,
+              warehouseId: sale.warehouseId,
+              variantId,
+            },
+          },
+        });
+        if (
+          (balance?.quantity ?? new Prisma.Decimal(0)).minus(hold).lt(quantity)
+        )
+          throw new ConflictException(
+            'Ese stock está apartado para otro cliente',
           );
-          const wanted = new Map<string, Prisma.Decimal>();
-          for (const line of sale.lines)
-            wanted.set(
-              line.variantId,
-              (wanted.get(line.variantId) ?? new Prisma.Decimal(0)).plus(
-                line.quantity.mul(line.factor),
-              ),
-            );
-          for (const [variantId, quantity] of wanted) {
-            const hold = reserved.get(variantId);
-            if (!hold) continue;
-            const balance = await tx.inventoryBalance.findUnique({
-              where: {
-                organizationId_warehouseId_variantId: {
-                  organizationId: actor.organizationId,
-                  warehouseId: sale.warehouseId,
-                  variantId,
-                },
-              },
-            });
-            if (
-              (balance?.quantity ?? new Prisma.Decimal(0))
-                .minus(hold)
-                .lt(quantity)
-            )
-              throw new ConflictException(
-                'Ese stock está apartado para otro cliente',
-              );
-          }
-        }
-        const saleCoupon = sale.couponId
-          ? await tx.coupon.findUniqueOrThrow({ where: { id: sale.couponId } })
-          : null;
-        if (saleCoupon) await this.coupons.consume(tx, saleCoupon.id);
-        const benefits = await this.benefits(
+      }
+    }
+    const saleCoupon = sale.couponId
+      ? await tx.coupon.findUniqueOrThrow({ where: { id: sale.couponId } })
+      : null;
+    if (saleCoupon) await this.coupons.consume(tx, saleCoupon.id);
+    const benefits = await this.benefits(
+      tx,
+      actor.organizationId,
+      sale.customerId,
+      saleCoupon?.percent,
+    );
+    // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
+    const current: Array<{
+      variant: Awaited<ReturnType<DomainService['variant']>>;
+      presentation: Prisma.ProductPresentationGetPayload<object> | null;
+      price: Prisma.Decimal;
+    }> = [];
+    for (const line of sale.lines) {
+      const variant = await this.domain.variant(
+        tx,
+        actor.organizationId,
+        line.variantId,
+      );
+      this.checkDiscount(
+        member,
+        line.discountRate,
+        Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+      );
+      const presentation = line.factor.eq(1)
+        ? null
+        : await tx.productPresentation.findFirst({
+            where: {
+              organizationId: actor.organizationId,
+              variantId: variant.id,
+              factor: line.factor,
+              archivedAt: null,
+            },
+          });
+      if (!line.factor.eq(1) && !presentation)
+        throw new ConflictException('La presentación ya no está disponible');
+      current.push({
+        variant,
+        presentation,
+        price:
+          presentation?.price ??
+          unitPrice(variant, line.quantity, benefits.wholesale),
+      });
+    }
+    const comboCuts = comboDiscounts(
+      sale.lines.map((line, index) => ({
+        variantId: line.variantId,
+        factor: line.factor,
+        quantity: line.quantity,
+        price: current[index]!.price,
+      })),
+      await this.combos.active(tx, actor.organizationId),
+      settings.moneyPrecision,
+    );
+    for (const [index, line] of sale.lines.entries()) {
+      const { variant, presentation, price } = current[index]!;
+      const calculated = lineTotals(
+        price,
+        line.quantity,
+        line.discountRate,
+        settings.taxRate,
+        settings.taxIncluded,
+        settings.moneyPrecision,
+        presentation ? null : promoOf(variant),
+        comboCuts[index],
+      );
+      totals.push(calculated);
+      // Con la opción encendida, no se vende un artículo que tenga unidades vencidas.
+      if (settings.blockExpiredSales && !variant.product.isService) {
+        const expired = await this.expiry.expiredUnits(
           tx,
           actor.organizationId,
-          sale.customerId,
-          saleCoupon?.percent,
+          sale.warehouseId,
+          line.variantId,
         );
-        // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
-        const current: Array<{
-          variant: Awaited<ReturnType<DomainService['variant']>>;
-          presentation: Prisma.ProductPresentationGetPayload<object> | null;
-          price: Prisma.Decimal;
-        }> = [];
-        for (const line of sale.lines) {
-          const variant = await this.domain.variant(
-            tx,
-            actor.organizationId,
-            line.variantId,
-          );
-          this.checkDiscount(
-            member,
-            line.discountRate,
-            Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
-          );
-          const presentation = line.factor.eq(1)
-            ? null
-            : await tx.productPresentation.findFirst({
-                where: {
-                  organizationId: actor.organizationId,
-                  variantId: variant.id,
-                  factor: line.factor,
-                  archivedAt: null,
-                },
-              });
-          if (!line.factor.eq(1) && !presentation)
-            throw new ConflictException(
-              'La presentación ya no está disponible',
-            );
-          current.push({
-            variant,
-            presentation,
-            price:
-              presentation?.price ??
-              unitPrice(variant, line.quantity, benefits.wholesale),
+        if (expired.gt(0))
+          throw new ConflictException({
+            code: 'EXPIRED_STOCK',
+            message: `«${line.name}» tiene ${expired.toString()} unidades vencidas: dalas de baja antes de venderlo.`,
           });
-        }
-        const comboCuts = comboDiscounts(
-          sale.lines.map((line, index) => ({
-            variantId: line.variantId,
-            factor: line.factor,
-            quantity: line.quantity,
-            price: current[index]!.price,
-          })),
-          await this.combos.active(tx, actor.organizationId),
-          settings.moneyPrecision,
-        );
-        for (const [index, line] of sale.lines.entries()) {
-          const { variant, presentation, price } = current[index]!;
-          const calculated = lineTotals(
-            price,
-            line.quantity,
-            line.discountRate,
-            settings.taxRate,
-            settings.taxIncluded,
-            settings.moneyPrecision,
-            presentation ? null : promoOf(variant),
-            comboCuts[index],
-          );
-          totals.push(calculated);
-          const moved = await this.inventory.move(
+      }
+      // Un servicio no tiene existencias: no mueve el inventario ni tiene costo.
+      const moved = variant.product.isService
+        ? { unitCost: new Prisma.Decimal(0) }
+        : await this.inventory.move(
             tx,
             actor,
             member,
@@ -443,260 +468,244 @@ export class SalesService {
             sale.id,
             'Venta confirmada',
           );
-          await tx.saleLine.update({
-            where: { id: line.id },
-            data: {
-              ...calculated,
-              price,
-              sku: variant.sku,
-              name: lineName(variant, presentation),
-              // Costo por unidad vendida (una caja cuesta lo que sus unidades).
-              cost: moved.unitCost.mul(line.factor),
-            },
-          });
-        }
-        const sum = this.documents.totals(totals);
-        // Precios o impuestos pudieron cambiar desde el borrador: no se cobra un total
-        // distinto del que vio el cajero. El error revierte los movimientos anteriores.
-        if (body.expectedTotal && !sum.total.eq(body.expectedTotal))
-          throw new ConflictException({
-            code: 'SALE_TOTAL_CHANGED',
-            message:
-              'El total cambió desde que se preparó el cobro. Revisa el nuevo importe.',
-          });
-        let tendered = new Prisma.Decimal(0);
-        let cashTotal = new Prisma.Decimal(0);
-        if (
-          new Set(body.payments.map((p) => p.methodId)).size !==
-          body.payments.length
-        )
-          throw new BadRequestException('Método de pago duplicado');
-        for (const payment of body.payments) {
-          const method = await tx.paymentMethod.findFirst({
+      await tx.saleLine.update({
+        where: { id: line.id },
+        data: {
+          ...calculated,
+          price,
+          sku: variant.sku,
+          name: lineName(variant, presentation),
+          // Costo por unidad vendida (una caja cuesta lo que sus unidades).
+          cost: moved.unitCost.mul(line.factor),
+        },
+      });
+    }
+    const sum = this.documents.totals(totals);
+    // Precios o impuestos pudieron cambiar desde el borrador: no se cobra un total
+    // distinto del que vio el cajero. El error revierte los movimientos anteriores.
+    if (body.expectedTotal && !sum.total.eq(body.expectedTotal))
+      throw new ConflictException({
+        code: 'SALE_TOTAL_CHANGED',
+        message:
+          'El total cambió desde que se preparó el cobro. Revisa el nuevo importe.',
+      });
+    let tendered = new Prisma.Decimal(0);
+    let cashTotal = new Prisma.Decimal(0);
+    if (
+      new Set(body.payments.map((p) => p.methodId)).size !==
+      body.payments.length
+    )
+      throw new BadRequestException('Método de pago duplicado');
+    for (const payment of body.payments) {
+      const method = await tx.paymentMethod.findFirst({
+        where: {
+          id: payment.methodId,
+          organizationId: actor.organizationId,
+          archivedAt: null,
+        },
+      });
+      if (!method) throw new NotFoundException('Método de pago no encontrado');
+      // Los puntos solo se usan con `rewards`, que revisa el saldo del cliente.
+      if (['REWARDS', 'DEPOSIT'].includes(method.code))
+        throw new BadRequestException(
+          'Los puntos y los adelantos se aplican con su propio campo',
+        );
+      const amount = this.domain.money(payment.amount, settings.moneyPrecision);
+      tendered = tendered.plus(amount);
+      if (method.isCash) cashTotal = cashTotal.plus(amount);
+      if (method.requiresReference && !payment.reference)
+        throw new BadRequestException(
+          `${method.name} requiere el número de operación`,
+        );
+      await tx.payment.create({
+        data: {
+          organizationId: actor.organizationId,
+          saleId: id,
+          methodId: method.id,
+          methodName: method.name,
+          isCash: method.isCash,
+          reference: payment.reference ?? null,
+          amount,
+        },
+      });
+    }
+    if (body.rewards && new Prisma.Decimal(body.rewards).gt(0)) {
+      if (!sale.customerId)
+        throw new BadRequestException(
+          'Para usar puntos, la venta necesita un cliente',
+        );
+      const redeem = this.domain.money(body.rewards, settings.moneyPrecision);
+      const { balance } = await this.domain.customerRewards(
+        tx,
+        actor.organizationId,
+        sale.customerId,
+      );
+      if (redeem.gt(balance))
+        throw new ConflictException(
+          `El cliente solo tiene ${balance.toString()} en puntos`,
+        );
+      if (redeem.gt(sum.total))
+        throw new BadRequestException(
+          'Los puntos superan el total de la venta',
+        );
+      // El método de puntos se crea la primera vez que se usa.
+      const method = await tx.paymentMethod.upsert({
+        where: {
+          organizationId_code: {
+            organizationId: actor.organizationId,
+            code: 'REWARDS',
+          },
+        },
+        create: {
+          organizationId: actor.organizationId,
+          code: 'REWARDS',
+          name: 'Puntos',
+          isCash: false,
+        },
+        update: {},
+      });
+      await tx.payment.create({
+        data: {
+          organizationId: actor.organizationId,
+          saleId: id,
+          methodId: method.id,
+          methodName: method.name,
+          isCash: false,
+          amount: redeem,
+        },
+      });
+      tendered = tendered.plus(redeem);
+    }
+    if (body.layawayId) {
+      const layaway = await tx.layaway.findFirst({
+        where: { id: body.layawayId, organizationId: actor.organizationId },
+      });
+      if (!layaway || layaway.status !== 'OPEN')
+        throw new ConflictException('El separado ya fue entregado o cancelado');
+      if (layaway.customerId !== sale.customerId)
+        throw new BadRequestException(
+          'La venta debe ser del mismo cliente del separado',
+        );
+      const advance = new Prisma.Decimal(
+        (
+          await tx.layawayPayment.aggregate({
             where: {
-              id: payment.methodId,
               organizationId: actor.organizationId,
-              archivedAt: null,
+              layawayId: layaway.id,
             },
-          });
-          if (!method)
-            throw new NotFoundException('Método de pago no encontrado');
-          // Los puntos solo se usan con `rewards`, que revisa el saldo del cliente.
-          if (['REWARDS', 'DEPOSIT'].includes(method.code))
-            throw new BadRequestException(
-              'Los puntos y los adelantos se aplican con su propio campo',
-            );
-          const amount = this.domain.money(
-            payment.amount,
-            settings.moneyPrecision,
-          );
-          tendered = tendered.plus(amount);
-          if (method.isCash) cashTotal = cashTotal.plus(amount);
-          if (method.requiresReference && !payment.reference)
-            throw new BadRequestException(
-              `${method.name} requiere el número de operación`,
-            );
-          await tx.payment.create({
-            data: {
-              organizationId: actor.organizationId,
-              saleId: id,
-              methodId: method.id,
-              methodName: method.name,
-              isCash: method.isCash,
-              reference: payment.reference ?? null,
-              amount,
-            },
-          });
-        }
-        if (body.rewards && new Prisma.Decimal(body.rewards).gt(0)) {
-          if (!sale.customerId)
-            throw new BadRequestException(
-              'Para usar puntos, la venta necesita un cliente',
-            );
-          const redeem = this.domain.money(
-            body.rewards,
-            settings.moneyPrecision,
-          );
-          const { balance } = await this.domain.customerRewards(
-            tx,
-            actor.organizationId,
-            sale.customerId,
-          );
-          if (redeem.gt(balance))
-            throw new ConflictException(
-              `El cliente solo tiene ${balance.toString()} en puntos`,
-            );
-          if (redeem.gt(sum.total))
-            throw new BadRequestException(
-              'Los puntos superan el total de la venta',
-            );
-          // El método de puntos se crea la primera vez que se usa.
-          const method = await tx.paymentMethod.upsert({
-            where: {
-              organizationId_code: {
-                organizationId: actor.organizationId,
-                code: 'REWARDS',
-              },
-            },
-            create: {
-              organizationId: actor.organizationId,
-              code: 'REWARDS',
-              name: 'Puntos',
-              isCash: false,
-            },
-            update: {},
-          });
-          await tx.payment.create({
-            data: {
-              organizationId: actor.organizationId,
-              saleId: id,
-              methodId: method.id,
-              methodName: method.name,
-              isCash: false,
-              amount: redeem,
-            },
-          });
-          tendered = tendered.plus(redeem);
-        }
-        if (body.layawayId) {
-          const layaway = await tx.layaway.findFirst({
-            where: { id: body.layawayId, organizationId: actor.organizationId },
-          });
-          if (!layaway || layaway.status !== 'OPEN')
-            throw new ConflictException(
-              'El separado ya fue entregado o cancelado',
-            );
-          if (layaway.customerId !== sale.customerId)
-            throw new BadRequestException(
-              'La venta debe ser del mismo cliente del separado',
-            );
-          const advance = new Prisma.Decimal(
-            (
-              await tx.layawayPayment.aggregate({
-                where: {
-                  organizationId: actor.organizationId,
-                  layawayId: layaway.id,
-                },
-                _sum: { amount: true },
-              })
-            )._sum.amount ?? 0,
-          );
-          if (advance.gt(sum.total))
-            throw new ConflictException(
-              'El adelanto es mayor que el total actual de la venta',
-            );
-          if (advance.gt(0)) {
-            // El adelanto ya entró a la caja cuando se recibió: aquí no la vuelve a tocar.
-            const method = await tx.paymentMethod.upsert({
-              where: {
-                organizationId_code: {
-                  organizationId: actor.organizationId,
-                  code: 'DEPOSIT',
-                },
-              },
-              create: {
-                organizationId: actor.organizationId,
-                code: 'DEPOSIT',
-                name: 'Adelanto',
-                isCash: false,
-              },
-              update: {},
-            });
-            await tx.payment.create({
-              data: {
-                organizationId: actor.organizationId,
-                saleId: id,
-                methodId: method.id,
-                methodName: method.name,
-                isCash: false,
-                amount: advance,
-              },
-            });
-            tendered = tendered.plus(advance);
-          }
-          await tx.layaway.update({
-            where: { id: layaway.id },
-            data: { status: 'DELIVERED', saleId: id },
-          });
-          if (layaway.delivery)
-            await this.deliveryEvents.record(
-              tx,
-              actor,
-              layaway.id,
-              'DELIVERED',
-              layaway.courierId,
-            );
-        }
-        let change = tendered.minus(sum.total);
-        let credit = new Prisma.Decimal(0);
-        if (body.credit && change.lt(0)) {
-          credit = change.negated();
-          change = new Prisma.Decimal(0);
-          await this.checkCredit(tx, actor, sale.customerId, credit);
-        }
-        if (change.lt(0) || change.gt(cashTotal))
-          throw new BadRequestException(
-            'Pago insuficiente o excedente no reembolsable en efectivo',
-          );
-        const counter = await tx.documentCounter.upsert({
+            _sum: { amount: true },
+          })
+        )._sum.amount ?? 0,
+      );
+      if (advance.gt(sum.total))
+        throw new ConflictException(
+          'El adelanto es mayor que el total actual de la venta',
+        );
+      if (advance.gt(0)) {
+        // El adelanto ya entró a la caja cuando se recibió: aquí no la vuelve a tocar.
+        const method = await tx.paymentMethod.upsert({
           where: {
-            organizationId_namespace: {
+            organizationId_code: {
               organizationId: actor.organizationId,
-              namespace: 'SALE',
+              code: 'DEPOSIT',
             },
           },
           create: {
             organizationId: actor.organizationId,
-            namespace: 'SALE',
-            value: 1,
+            code: 'DEPOSIT',
+            name: 'Adelanto',
+            isCash: false,
           },
-          update: { value: { increment: 1 } },
+          update: {},
         });
-        const result = await tx.sale.update({
-          where: { id },
+        await tx.payment.create({
           data: {
-            ...sum,
-            change,
-            credit,
-            status: 'CONFIRMED',
-            confirmedAt: new Date(),
-            folio: `${settings.receiptPrefix}-${String(counter.value).padStart(8, '0')}`,
-            currency: settings.currency,
-            moneyPrecision: settings.moneyPrecision,
-            taxRate: settings.taxRate,
-            taxIncluded: settings.taxIncluded,
-            storeSnapshot: {
-              name: settings.name,
-              branch: branch.name,
-              address: branch.address,
-              timeZone: branch.timeZone,
-            },
+            organizationId: actor.organizationId,
+            saleId: id,
+            methodId: method.id,
+            methodName: method.name,
+            isCash: false,
+            amount: advance,
           },
-          include: includeSale,
         });
-        if (cashTotal.minus(change).gt(0))
-          await this.cash.movement(
-            tx,
-            actor,
-            sale.cashSessionId,
-            cashTotal.minus(change),
-            'SALE',
-            id,
-            'Cobro de venta',
-          );
-        await this.domain.audit(tx, actor, 'sale.confirmed', id, {
-          total: sum.total,
-          folio: result.folio,
-          ...(credit.gt(0) ? { credit } : {}),
-        });
-        return this.documents.view(result, this.domain.costs(member));
+        tendered = tendered.plus(advance);
+      }
+      await tx.layaway.update({
+        where: { id: layaway.id },
+        data: { status: 'DELIVERED', saleId: id },
+      });
+      if (layaway.delivery)
+        await this.deliveryEvents.record(
+          tx,
+          actor,
+          layaway.id,
+          'DELIVERED',
+          layaway.courierId,
+        );
+    }
+    let change = tendered.minus(sum.total);
+    let credit = new Prisma.Decimal(0);
+    if (body.credit && change.lt(0)) {
+      credit = change.negated();
+      change = new Prisma.Decimal(0);
+      await this.checkCredit(tx, actor, sale.customerId, credit);
+    }
+    if (change.lt(0) || change.gt(cashTotal))
+      throw new BadRequestException(
+        'Pago insuficiente o excedente no reembolsable en efectivo',
+      );
+    const counter = await tx.documentCounter.upsert({
+      where: {
+        organizationId_namespace: {
+          organizationId: actor.organizationId,
+          namespace: 'SALE',
+        },
       },
-      { branchId: original.sale.branchId, idempotent: true, key },
-    );
-    // Con la venta ya confirmada, avisos opcionales por WhatsApp (nunca la afectan).
-    await this.whatsapp.saleReceipt(actor, id);
-    await this.whatsapp.lowStockAfterSale(actor, id);
-    return confirmed;
+      create: {
+        organizationId: actor.organizationId,
+        namespace: 'SALE',
+        value: 1,
+      },
+      update: { value: { increment: 1 } },
+    });
+    const result = await tx.sale.update({
+      where: { id },
+      data: {
+        ...sum,
+        change,
+        credit,
+        status: 'CONFIRMED',
+        confirmedAt: new Date(),
+        folio: `${settings.receiptPrefix}-${String(counter.value).padStart(8, '0')}`,
+        currency: settings.currency,
+        moneyPrecision: settings.moneyPrecision,
+        taxRate: settings.taxRate,
+        taxIncluded: settings.taxIncluded,
+        storeSnapshot: {
+          name: settings.name,
+          branch: branch.name,
+          address: branch.address,
+          timeZone: branch.timeZone,
+        },
+      },
+      include: includeSale,
+    });
+    if (cashTotal.minus(change).gt(0))
+      await this.cash.movement(
+        tx,
+        actor,
+        sale.cashSessionId,
+        cashTotal.minus(change),
+        'SALE',
+        id,
+        'Cobro de venta',
+      );
+    await this.domain.audit(tx, actor, 'sale.confirmed', id, {
+      total: sum.total,
+      folio: result.folio,
+      ...(credit.gt(0) ? { credit } : {}),
+    });
+    return this.documents.view(result, this.domain.costs(member));
   }
   async get(actor: Actor, id: string) {
     const { sale, member } = await this.documents.document(actor, id);
