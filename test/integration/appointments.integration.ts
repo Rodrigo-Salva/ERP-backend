@@ -2,6 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { config } from 'dotenv';
+import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import request from 'supertest';
@@ -22,6 +23,15 @@ if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test'))
 type Body = Record<string, any>;
 type Who = { org: string; token: string };
 const ZONE = 'America/Lima';
+
+const binary = (
+  res: import('superagent').Response,
+  done: (err: Error | null, body: Buffer) => void,
+) => {
+  const chunks: Buffer[] = [];
+  res.on('data', (chunk: Buffer) => chunks.push(chunk));
+  res.on('end', () => done(null, Buffer.concat(chunks)));
+};
 
 /** Próximo día (AAAA-MM-DD) con ese día de la semana, al menos 2 días adelante. */
 function nextDay(weekday: number): string {
@@ -416,7 +426,7 @@ describe('Citas y reservas', () => {
     await patch(`professionals/${ids.ana}`, { archived: true }).expect(409);
   });
 
-  it('cobra la cita: el efectivo entra a la caja, otros medios quedan anotados, y no se cobra dos veces', async () => {
+  it('cobrar la cita genera una venta real: recibo, caja, sin existencias, y se puede anular', async () => {
     const tuesday = nextDay(2);
     const keyed = (resource: string, body: Body, key: string = randomUUID()) =>
       request(http)
@@ -444,12 +454,12 @@ describe('Citas y reservas', () => {
         opening: '0.00',
       }).expect(201)
     ).body.id as string;
-    const movements = (reference: string) =>
+    const cashSales = (saleId: string) =>
       prisma.cashMovement.findMany({
         where: {
           organizationId: shop.org,
-          referenceId: reference,
-          kind: 'APPOINTMENT',
+          referenceId: saleId,
+          kind: 'SALE',
         },
       });
 
@@ -460,27 +470,36 @@ describe('Citas y reservas', () => {
     }).expect(400); // falta la caja
     await keyed(`appointments/${first.id}/charge`, {
       methodId: yape.id,
+      cashSessionId: session,
     }).expect(400); // falta el número de operación
     await keyed(`appointments/${first.id}/charge`, {
       methodId: randomUUID(),
+      cashSessionId: session,
     }).expect(404);
     await keyed(`appointments/${first.id}/charge`, {
       methodId: cash.id,
       cashSessionId: session,
       amount: '0',
+    }).expect(400); // recibió menos que el total
+    await keyed(`appointments/${first.id}/charge`, {
+      methodId: cash.id,
+      cashSessionId: session,
+      discountRate: '100.1',
     }).expect(400);
     await keyed(`appointments/${first.id}/charge`, {
       methodId: cash.id,
       cashSessionId: randomUUID(),
     }).expect(404);
-    expect(await movements(first.id)).toHaveLength(0);
+    expect(
+      await prisma.sale.count({ where: { organizationId: shop.org } }),
+    ).toBe(0); // los intentos fallidos no dejan ventas a medias
 
-    // Efectivo: cobra el precio del servicio, marca atendida y suma a la caja.
+    // Efectivo con vuelto: el recibo trae el servicio, la caja suma solo lo cobrado.
     const key = randomUUID();
     const paid = (
       await keyed(
         `appointments/${first.id}/charge`,
-        { methodId: cash.id, cashSessionId: session },
+        { methodId: cash.id, cashSessionId: session, amount: '60.00' },
         key,
       ).expect(201)
     ).body;
@@ -489,42 +508,104 @@ describe('Citas y reservas', () => {
       paidAmount: '50',
       paymentMethodName: cash.name,
     });
-    expect(paid.paidAt).not.toBeNull();
-    const cashMoves = await movements(first.id);
+    expect(paid.saleId).toEqual(expect.any(String));
+    expect(paid.folio).toMatch(/-\d{8}$/);
+    const sale = (await get(`sales/${paid.saleId}`).expect(200)).body;
+    expect(sale).toMatchObject({
+      status: 'CONFIRMED',
+      total: '50',
+      change: '10',
+      customerId: ids.cliente,
+    });
+    expect(sale.lines).toHaveLength(1);
+    expect(sale.lines[0]).toMatchObject({
+      name: 'Corte',
+      quantity: '1',
+      price: '50',
+    });
+    const cashMoves = await cashSales(paid.saleId);
     expect(cashMoves).toHaveLength(1);
-    expect(cashMoves[0]!.amount.toString()).toBe('50');
+    expect(cashMoves[0]!.amount.toString()).toBe('50'); // 60 recibidos − 10 de vuelto
     expect(cashMoves[0]!.cashSessionId).toBe(session);
+    const receipt = await request(http)
+      .get(path(`sales/${paid.saleId}/receipt`))
+      .auth(shop.token, { type: 'bearer' })
+      .expect(200);
+    expect(JSON.stringify(receipt.body) + receipt.text).toContain('Corte');
 
-    // Reintentar con la misma clave devuelve lo mismo sin duplicar el ingreso; con otra clave, ya está cobrada.
+    // Un servicio no tiene existencias: no mueve inventario ni aparece en el catálogo.
+    const serviceRow = await prisma.service.findFirstOrThrow({
+      where: { organizationId: shop.org, id: ids.corte },
+      include: { variant: { include: { product: true } } },
+    });
+    expect(serviceRow.variant!.product.isService).toBe(true);
+    expect(
+      await prisma.inventoryMovement.count({
+        where: { organizationId: shop.org, variantId: serviceRow.variantId! },
+      }),
+    ).toBe(0);
+    expect(
+      ((await get('products?limit=100').expect(200)).body.items as Body[]).map(
+        (p) => p.id,
+      ),
+    ).not.toContain(serviceRow.variant!.productId);
+
+    const warehouse = await prisma.warehouse.findFirstOrThrow({
+      where: { organizationId: shop.org },
+    });
+    expect(
+      (
+        (
+          await get(`inventory/low-stock?warehouseId=${warehouse.id}`).expect(
+            200,
+          )
+        ).body as Body[]
+      ).map((row) => row.variantId),
+    ).not.toContain(serviceRow.variantId);
+
+    // Reintentar con la misma clave devuelve lo mismo sin duplicar nada; con otra clave, ya está cobrada.
     const again = await keyed(
       `appointments/${first.id}/charge`,
-      { methodId: cash.id, cashSessionId: session },
+      { methodId: cash.id, cashSessionId: session, amount: '60.00' },
       key,
     ).expect(201);
-    expect(again.body.id).toBe(first.id);
+    expect(again.body.saleId).toBe(paid.saleId);
     await keyed(`appointments/${first.id}/charge`, {
       methodId: cash.id,
       cashSessionId: session,
     }).expect(409);
-    expect(await movements(first.id)).toHaveLength(1);
+    expect(
+      await prisma.sale.count({ where: { organizationId: shop.org } }),
+    ).toBe(1);
 
-    // Medio sin efectivo, con otro monto y número de operación: no toca la caja.
+    // Con descuento y sin efectivo: el total baja y no toca la caja; no se acepta un excedente.
     const second = (await book('10:00', tuesday).expect(201)).body;
     await post(`appointments/${second.id}/confirm`).expect(201);
+    await keyed(`appointments/${second.id}/charge`, {
+      methodId: yape.id,
+      cashSessionId: session,
+      discountRate: '10',
+      amount: '50.00',
+      reference: 'OP-123456',
+    }).expect(400); // sin efectivo no hay vuelto
     const yapePaid = (
       await keyed(`appointments/${second.id}/charge`, {
         methodId: yape.id,
-        amount: '45.50',
+        cashSessionId: session,
+        discountRate: '10',
         reference: 'OP-123456',
       }).expect(201)
     ).body;
     expect(yapePaid).toMatchObject({
       status: 'COMPLETED',
-      paidAmount: '45.5',
+      paidAmount: '45',
       paymentMethodName: 'Yape',
       paymentReference: 'OP-123456',
     });
-    expect(await movements(second.id)).toHaveLength(0);
+    expect(await cashSales(yapePaid.saleId)).toHaveLength(0);
+    expect(
+      (await get(`sales/${yapePaid.saleId}`).expect(200)).body,
+    ).toMatchObject({ total: '45', discount: '5' });
 
     // Una cita cancelada no se cobra; una atendida sin cobrar sí.
     const third = (await book('11:00', tuesday).expect(201)).body;
@@ -540,27 +621,133 @@ describe('Citas y reservas', () => {
       cashSessionId: session,
     }).expect(201);
 
-    // La agenda muestra lo cobrado, y la caja suma 50 + 50 = 100 en efectivo.
+    // Con el precio cambiado después de agendar, la venta respeta lo acordado y el servicio queda al día.
+    await patch(`services/${ids.corte}`, { price: '80.00' }).expect(200);
+    const fifth = (await book('09:30', tuesday).expect(201)).body;
+    expect(fifth.price).toBe('80');
+    const sixth = (await book('10:30', tuesday).expect(201)).body;
+    await patch(`services/${ids.corte}`, { price: '90.00' }).expect(200);
+    const oldPrice = (
+      await keyed(`appointments/${fifth.id}/charge`, {
+        methodId: cash.id,
+        cashSessionId: session,
+      }).expect(201)
+    ).body;
+    expect(oldPrice.paidAmount).toBe('80');
+    expect(
+      (
+        await prisma.productVariant.findUniqueOrThrow({
+          where: { id: serviceRow.variantId! },
+        })
+      ).price.toString(),
+    ).toBe('90');
+    await patch(`services/${ids.corte}`, { name: 'Corte clásico' }).expect(200);
+    expect(
+      (
+        await prisma.product.findUniqueOrThrow({
+          where: { id: serviceRow.variant!.productId },
+        })
+      ).name,
+    ).toBe('Corte clásico');
+    await patch(`services/${ids.corte}`, {
+      name: 'Corte',
+      price: '50.00',
+    }).expect(200);
+    await post(`appointments/${sixth.id}/cancel`).expect(201);
+
+    // Anular la venta devuelve el dinero y la agenda lo marca; el servicio no vuelve a ningún estante.
+    await keyed(`sales/${paid.saleId}/cancel`, {
+      reason: 'Cliente inconforme',
+      methodId: cash.id,
+      cashSessionId: session,
+      restock: true,
+    }).expect(201);
+    expect(
+      await prisma.inventoryMovement.count({
+        where: { organizationId: shop.org, variantId: serviceRow.variantId! },
+      }),
+    ).toBe(0);
+    const refunds = await prisma.cashMovement.findMany({
+      where: { organizationId: shop.org, cashSessionId: session },
+    });
+    expect(
+      refunds.filter((m) => m.amount.lt(0)).map((m) => m.amount.toString()),
+    ).toEqual(['-50']);
+
     const listed = (
       await get(
         `appointments?fromDay=${tuesday}&toDay=${tuesday}&professionalId=${ids.ana}`,
       ).expect(200)
     ).body.items as Body[];
+    expect(listed.find((a) => a.id === first.id)).toMatchObject({
+      refunded: true,
+      folio: paid.folio,
+    });
     expect(listed.find((a) => a.id === second.id)).toMatchObject({
-      paidAmount: '45.5',
+      refunded: false,
+      paidAmount: '45',
     });
-    const sum = await prisma.cashMovement.aggregate({
-      where: { organizationId: shop.org, kind: 'APPOINTMENT' },
-      _sum: { amount: true },
-    });
-    expect(sum._sum.amount!.toString()).toBe('100');
 
     // Otra tienda no puede cobrar esta cita.
     await request(http)
       .post(path(`appointments/${first.id}/charge`, rival.org))
       .auth(rival.token, { type: 'bearer' })
       .set('Idempotency-Key', randomUUID())
-      .send({ methodId: cash.id })
+      .send({ methodId: cash.id, cashSessionId: session })
+      .expect(404);
+  });
+
+  it('exporta las citas del rango en CSV y Excel, con lo cobrado por profesional', async () => {
+    const from = addDaysToKey(dayKey(new Date(), ZONE), 0);
+    const range = `fromDay=${from}&toDay=${addDaysToKey(from, 30)}`;
+    const csv = (await get(`appointments-report/csv?${range}`).expect(200))
+      .text;
+    expect(csv).toContain('"Cliente"');
+    expect(csv).toContain('Atendida');
+    expect(csv).toContain('Yape');
+    const xlsx = await get(`appointments-report/xlsx?${range}`)
+      .buffer(true)
+      .parse(binary)
+      .expect(200);
+    expect(xlsx.headers['content-disposition']).toContain('tendio-citas');
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as ArrayBuffer);
+    expect(book.getWorksheet('Citas')!.getCell('A5').value).toBe('Inicio');
+    const byPro = book.getWorksheet('Por profesional')!;
+    let charged = 0;
+    byPro.eachRow((r, n) => {
+      if (n > 5 && typeof r.getCell(5).value === 'number')
+        charged += r.getCell(5).value as number;
+    });
+    const paid = await prisma.appointment.aggregate({
+      where: { organizationId: shop.org },
+      _sum: { paidAmount: true },
+    });
+    expect(charged).toBeCloseTo(Number(paid._sum.paidAmount), 2);
+    expect(charged).toBeGreaterThan(0);
+
+    // Filtros y validación.
+    expect(
+      (
+        await get(`appointments-report/csv?${range}&status=CANCELLED`).expect(
+          200,
+        )
+      ).text,
+    ).not.toContain('Atendida');
+    await get('appointments-report/csv').expect(400);
+    await get(
+      `appointments-report/csv?fromDay=2027-02-02&toDay=2027-02-01`,
+    ).expect(400);
+    await get(`appointments-report/pdf?${range}`).expect(400);
+    await request(http)
+      .get(path(`appointments-report/csv?${range}`))
+      .expect(401);
+    expect(
+      (await get(`appointments-report/csv?${range}`, rival).expect(200)).text,
+    ).not.toContain('Yape');
+    await request(http)
+      .get(path(`appointments-report/csv?${range}`, rival.org))
+      .auth(shop.token, { type: 'bearer' })
       .expect(404);
   });
 

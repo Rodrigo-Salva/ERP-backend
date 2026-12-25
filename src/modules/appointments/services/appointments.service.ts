@@ -8,6 +8,8 @@ import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { dayBounds, localClock, zonedTime } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
 import { CashService } from '../../cash/services/cash.service';
+import { SalesService } from '../../sales/services/sales.service';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import {
   AppointmentInput,
   AppointmentQuery,
@@ -39,6 +41,8 @@ export class AppointmentsService {
   constructor(
     private readonly domain: DomainService,
     private readonly cash: CashService,
+    private readonly sales: SalesService,
+    private readonly whatsapp: WhatsappNotifierService,
   ) {}
 
   private async zone(
@@ -161,14 +165,40 @@ export class AppointmentsService {
       orderBy: { startsAt: 'asc' },
       take: 500,
     });
+    // Recibo de la venta y si ya se devolvió o anuló (el dinero volvió al cliente).
+    const sales = new Map(
+      (
+        await this.domain.db.sale.findMany({
+          where: {
+            organizationId: actor.organizationId,
+            id: { in: items.flatMap((i) => (i.saleId ? [i.saleId] : [])) },
+          },
+          select: {
+            id: true,
+            folio: true,
+            status: true,
+            lines: { select: { quantity: true, returned: true } },
+          },
+        })
+      ).map((sale) => [sale.id, sale]),
+    );
     return {
       timeZone,
-      items: items.map(({ customer, professional, ...a }) => ({
-        ...a,
-        customerName: customer.name,
-        customerPhone: customer.phone,
-        professionalName: professional.name,
-      })),
+      items: items.map(({ customer, professional, ...a }) => {
+        const sale = a.saleId ? sales.get(a.saleId) : undefined;
+        return {
+          ...a,
+          customerName: customer.name,
+          customerPhone: customer.phone,
+          professionalName: professional.name,
+          folio: sale?.folio ?? null,
+          refunded: sale
+            ? sale.status === 'CANCELLED' ||
+              (sale.lines.length > 0 &&
+                sale.lines.every((l) => l.returned.gte(l.quantity)))
+            : false,
+        };
+      }),
     };
   }
 
@@ -353,17 +383,68 @@ export class AppointmentsService {
    * Cobra la cita: el efectivo entra a la caja abierta y cualquier otro medio queda anotado.
    * Cobrar también la da por atendida. No genera una venta del punto de venta.
    */
+  /** Artículo "de servicio" con el que se factura; se crea al cobrar la primera cita del servicio. */
+  private async serviceVariant(
+    tx: Prisma.TransactionClient,
+    actor: Actor,
+    serviceId: string,
+  ) {
+    // Se bloquea el servicio para que dos cobros a la vez no creen dos artículos.
+    await tx.$queryRaw`SELECT id FROM "Service" WHERE id=${serviceId}::uuid AND "organizationId"=${actor.organizationId}::uuid FOR UPDATE`;
+    const service = await tx.service.findFirstOrThrow({
+      where: { id: serviceId, organizationId: actor.organizationId },
+    });
+    if (service.variantId) return { service, variantId: service.variantId };
+    const unit = await tx.unitOfMeasure.upsert({
+      where: {
+        organizationId_code: {
+          organizationId: actor.organizationId,
+          code: 'SERVICIO',
+        },
+      },
+      create: {
+        organizationId: actor.organizationId,
+        code: 'SERVICIO',
+        name: 'Servicio',
+        precision: 0,
+      },
+      update: {},
+    });
+    const product = await tx.product.create({
+      data: {
+        organizationId: actor.organizationId,
+        name: service.name,
+        unitId: unit.id,
+        isService: true,
+      },
+    });
+    const variant = await tx.productVariant.create({
+      data: {
+        organizationId: actor.organizationId,
+        productId: product.id,
+        sku: `SERV-${service.id.slice(0, 8).toUpperCase()}`,
+        cost: new Prisma.Decimal(0),
+        price: service.price,
+      },
+    });
+    await tx.service.update({
+      where: { id: service.id },
+      data: { variantId: variant.id },
+    });
+    return { service, variantId: variant.id };
+  }
+
+  /** Cobra la cita como una venta real: recibo, caja, reportes y anulación como cualquier venta. */
   async charge(actor: Actor, id: string, body: ChargeInput, key?: string) {
     const found = await this.existing(actor, id);
-    return this.domain.run(
+    const charged = await this.domain.run(
       actor,
       'sell',
       `appointment.charge:${id}`,
       body,
-      async (tx) => {
+      async (tx, member) => {
         const current = await tx.appointment.findFirstOrThrow({
           where: { id, organizationId: actor.organizationId },
-          include: { customer: { select: { name: true } } },
         });
         if (current.paidAt)
           throw new ConflictException('Esta cita ya se cobró');
@@ -371,71 +452,87 @@ export class AppointmentsService {
           throw new ConflictException(
             'No se puede cobrar una cita cancelada o a la que no asistieron',
           );
-        const method = await tx.paymentMethod.findFirst({
+        if (body.amount && new Prisma.Decimal(body.amount).lte(0))
+          throw new BadRequestException(
+            'El monto recibido debe ser mayor que cero',
+          );
+        const session = await this.cash.session(tx, actor, body.cashSessionId);
+        if (session.branchId !== current.branchId)
+          throw new BadRequestException(
+            'La caja pertenece a otra sucursal que la cita',
+          );
+        const warehouse = await tx.warehouse.findFirst({
           where: {
-            id: body.methodId,
             organizationId: actor.organizationId,
+            branchId: current.branchId,
             archivedAt: null,
           },
+          orderBy: { createdAt: 'asc' },
         });
-        if (!method) throw new NotFoundException('Medio de pago no encontrado');
-        if (method.requiresReference && !body.reference)
-          throw new BadRequestException(
-            `${method.name} requiere el número de operación`,
-          );
-        const settings = await tx.organization.findUniqueOrThrow({
-          where: { id: actor.organizationId },
-          select: { moneyPrecision: true },
-        });
-        const amount = this.domain.money(
-          body.amount ?? current.price,
-          settings.moneyPrecision,
+        if (!warehouse)
+          throw new ConflictException('La sucursal no tiene un almacén activo');
+        const { service, variantId } = await this.serviceVariant(
+          tx,
+          actor,
+          current.serviceId,
         );
-        if (amount.lte(0))
+        // La venta usa el precio acordado al agendar, aunque el servicio haya cambiado de precio.
+        await tx.productVariant.update({
+          where: { id: variantId },
+          data: { price: current.price },
+        });
+        const draft = await this.sales.createIn(tx, actor, member, {
+          warehouseId: warehouse.id,
+          cashSessionId: session.id,
+          customerId: current.customerId,
+          lines: [
+            {
+              variantId,
+              quantity: '1',
+              discountRate: body.discountRate,
+            },
+          ],
+        });
+        if (new Prisma.Decimal(draft.total).lte(0))
           throw new BadRequestException('El cobro debe ser mayor que cero');
-        if (method.isCash) {
-          if (!body.cashSessionId)
-            throw new BadRequestException(
-              'Para cobrar en efectivo elige la caja abierta',
-            );
-          const session = await this.cash.session(
-            tx,
-            actor,
-            body.cashSessionId,
-          );
-          if (session.branchId !== current.branchId)
-            throw new BadRequestException(
-              'La caja pertenece a otra sucursal que la cita',
-            );
-          await this.cash.movement(
-            tx,
-            actor,
-            session.id,
-            amount,
-            'APPOINTMENT',
-            current.id,
-            `Cita: ${current.serviceName} · ${current.customer.name}`,
-          );
-        }
+        const sale = await this.sales.confirmIn(tx, actor, member, draft.id, {
+          payments: [
+            {
+              methodId: body.methodId,
+              amount: body.amount ?? draft.total.toString(),
+              reference: body.reference,
+            },
+          ],
+        });
+        // La próxima cita del servicio parte otra vez de su precio actual.
+        await tx.productVariant.update({
+          where: { id: variantId },
+          data: { price: service.price },
+        });
+        const payment = sale.payments[0]!;
         const updated = await tx.appointment.update({
           where: { id },
           data: {
             status: 'COMPLETED',
             paidAt: new Date(),
-            paidAmount: amount,
-            paymentMethodId: method.id,
-            paymentMethodName: method.name,
+            paidAmount: sale.total,
+            paymentMethodId: payment.methodId,
+            paymentMethodName: payment.methodName,
             paymentReference: body.reference ?? null,
+            saleId: sale.id,
           },
         });
         await this.domain.audit(tx, actor, 'appointment.charged', id, {
-          amount,
-          method: method.code,
+          saleId: sale.id,
+          total: sale.total,
+          method: payment.methodName,
         });
-        return updated;
+        return { ...updated, folio: sale.folio };
       },
       { branchId: found.branchId, idempotent: true, key },
     );
+    if (charged.saleId) await this.whatsapp.saleReceipt(actor, charged.saleId);
+    return charged;
   }
 
   noShow(actor: Actor, id: string) {

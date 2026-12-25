@@ -85,6 +85,19 @@ export class AppointmentsCatalogService {
                 organizationId: actor.organizationId,
               },
             });
+        // El artículo con el que se factura sigue el nombre del servicio (archivarlo no lo bloquea: sus citas pendientes aún se cobran).
+        if (id && result.variantId) {
+          const variant = await tx.productVariant.findFirstOrThrow({
+            where: {
+              id: result.variantId,
+              organizationId: actor.organizationId,
+            },
+          });
+          await tx.product.update({
+            where: { id: variant.productId },
+            data: { name: result.name },
+          });
+        }
         await this.domain.audit(
           tx,
           actor,

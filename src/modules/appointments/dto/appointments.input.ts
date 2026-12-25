@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { amount, uuid } from '../../../common/domain/input';
+import { amount, rate, uuid } from '../../../common/domain/input';
 
 const name = z.string().trim().min(1).max(120);
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora HH:MM');
@@ -89,12 +89,14 @@ export const availabilityQuery = z
 export const chargeSchema = z
   .object({
     methodId: uuid,
-    /** Por defecto, el precio del servicio al agendar. */
+    /** Monto recibido; por defecto, el total de la venta (en efectivo puede ser mayor y da vuelto). */
     amount: amount.optional(),
+    /** Descuento en porcentaje sobre el servicio (se limita como en el punto de venta). */
+    discountRate: rate.default('0'),
     /** Número de operación, si el medio de pago lo exige. */
     reference: z.string().trim().min(3).max(60).optional(),
-    /** Caja abierta que recibe el efectivo; obligatoria si el medio es efectivo. */
-    cashSessionId: uuid.optional(),
+    /** Caja abierta en la que se registra la venta. */
+    cashSessionId: uuid,
   })
   .strict();
 export const remindSchema = z.object({ day: z.iso.date().optional() }).strict();
