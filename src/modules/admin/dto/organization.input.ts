@@ -46,6 +46,8 @@ export const settingsSchema = organizationSchema
     whatsappOwnerAlerts: z.boolean().optional(),
     whatsappOwnerPhone: z.string().trim().min(8).max(40).nullable().optional(),
     allowNegativeStock: z.boolean().optional(),
+    /** Rechazar la venta de un artículo con unidades vencidas sin dar de baja. */
+    blockExpiredSales: z.boolean().optional(),
     receiptPrefix: code.refine((value) => value.length <= 12).optional(),
   })
   .refine((v) => Object.keys(v).length > 0);

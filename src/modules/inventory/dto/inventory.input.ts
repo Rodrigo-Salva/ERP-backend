@@ -62,6 +62,10 @@ export const expirySchema = z
     expiresOn: z.iso.date(),
   })
   .strict();
+export const writeOffSchema = z
+  .object({ reason: z.string().trim().min(3).max(200).optional() })
+  .strict();
+export type WriteOffInput = z.infer<typeof writeOffSchema>;
 export type ExpiringQuery = z.infer<typeof expiringSchema>;
 export type ExpiryInput = z.infer<typeof expirySchema>;
 export type RestockQuery = z.infer<typeof restockSchema>;

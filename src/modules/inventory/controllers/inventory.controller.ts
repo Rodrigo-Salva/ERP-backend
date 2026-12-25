@@ -30,6 +30,8 @@ import {
   expiringSchema,
   ExpiryInput,
   expirySchema,
+  writeOffSchema,
+  type WriteOffInput,
 } from '../dto/inventory.input';
 import { ExpiryService } from '../services/expiry.service';
 import { InventoryService } from '../services/inventory.service';
@@ -70,6 +72,16 @@ export class InventoryController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.expiry.dismiss(actor(req, org), id);
+  }
+  @Post('expiry/:id/write-off')
+  writeOffExpiry(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(writeOffSchema)) body: WriteOffInput,
+    @Headers('idempotency-key') key?: string,
+  ) {
+    return this.expiry.writeOff(actor(req, org), id, body, key);
   }
   @Get('balances')
   balances(
