@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { AppModule } from '../app.module';
 import { configureApp } from '../configure-app';
 import { PrismaService } from '../database/prisma.service';
+import { addDaysToKey, dayKey, zonedTime } from '../common/domain/time';
 import { PasswordService } from '../modules/auth/services/password.service';
 
 type Json = Record<string, any>;
@@ -391,6 +392,99 @@ async function main(): Promise<void> {
       true,
     );
 
+    // Módulos de negocio: producción, personal y citas, también por la API real.
+    const zone = 'America/Lima';
+    const todayKey = dayKey(new Date(), zone);
+    const combo = await call('POST', o('products'), owner, {
+      sku: 'COMBO-DESPENSA',
+      name: 'Combo despensa',
+      unitId: unit,
+      categoryId: categories['Abarrotes'],
+      cost: '0.00',
+      price: '22.00',
+      lowStockThreshold: '3',
+    });
+    const comboVariant = (
+      await prisma.productVariant.findFirstOrThrow({
+        where: { productId: combo.id as string },
+      })
+    ).id;
+    const recipe = await call('POST', o('recipes'), manager, {
+      outputVariantId: comboVariant,
+      yield: '5',
+      note: 'Arroz, fideos y aceite en bolsa',
+      ingredients: [
+        { variantId: variants['ARROZ-1KG'], quantity: '5' },
+        { variantId: variants['FIDEOS-500'], quantity: '5' },
+        { variantId: variants['ACEITE-1L'], quantity: '2' },
+      ],
+    });
+    await call(
+      'POST',
+      o('production-runs'),
+      manager,
+      { recipeId: recipe.id, warehouseId: warehouse.id, batches: '2' },
+      true,
+    );
+
+    const staff: Record<string, string> = {};
+    for (const [name, position, salary, shiftStart] of [
+      ['Rosa Quispe', 'Cajera', '1500.00', '08:00'],
+      ['Juan Pérez', 'Almacenero', '1300.00', '08:00'],
+      ['Lucía Torres', 'Estilista', '1800.00', null],
+    ] as const)
+      staff[name] = (
+        await call('POST', o('employees'), owner, {
+          branchId: warehouse.branchId,
+          name,
+          position,
+          baseSalary: salary,
+          ...(shiftStart ? { shiftStart, lateToleranceMin: 10 } : {}),
+        })
+      ).id as string;
+    await call('POST', o('attendance/check-in'), owner, {
+      employeeId: staff['Rosa Quispe'],
+    });
+    await call('POST', o('attendance/mark'), owner, {
+      employeeId: staff['Juan Pérez'],
+      day: addDaysToKey(todayKey, -1),
+      status: 'ABSENT',
+      note: 'Sin aviso',
+    });
+
+    const service = await call('POST', o('services'), owner, {
+      name: 'Corte de cabello',
+      durationMin: 30,
+      price: '25.00',
+    });
+    await call('POST', o('services'), owner, {
+      name: 'Tinte completo',
+      durationMin: 90,
+      price: '90.00',
+    });
+    const stylist = await call('POST', o('professionals'), owner, {
+      branchId: warehouse.branchId,
+      name: 'Lucía Torres',
+      workStart: '09:00',
+      workEnd: '18:00',
+      workDays: [0, 1, 2, 3, 4, 5, 6],
+    });
+    const client = await call('POST', o('customers'), owner, {
+      name: 'Carla Mendoza',
+      phone: '988111222',
+      consent: true,
+    });
+    await call('POST', o('appointments'), owner, {
+      customerId: client.id,
+      professionalId: stylist.id,
+      serviceId: service.id,
+      startsAt: zonedTime(
+        zone,
+        addDaysToKey(todayKey, 2),
+        '10:00',
+      ).toISOString(),
+    });
+
     process.stdout.write(
       [
         '',
@@ -404,6 +498,7 @@ async function main(): Promise<void> {
           ? `  Contraseña (generada, no se guarda en ningún archivo): ${password}`
           : '  Contraseña: la indicada en SEED_PASSWORD',
         '  Estado: un turno cerrado con diferencia de -0.50, un turno abierto y una transferencia en tránsito.',
+        '  Módulos: una producción del «Combo despensa», tres empleados con asistencia de hoy y una falta, y una cita de corte pasado mañana.',
         '',
       ].join('\n'),
     );
