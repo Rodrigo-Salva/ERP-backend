@@ -86,6 +86,8 @@ export class ProductsService {
     const membership = await this.access.membership(userId, organizationId);
     const where: Prisma.ProductWhereInput = {
       organizationId,
+      // Los servicios se cobran desde las citas, no se administran en el catálogo.
+      isService: false,
       ...this.core.status(query),
       categoryId: query.categoryId,
       ...(query.q

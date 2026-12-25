@@ -170,7 +170,7 @@ export class InventoryService {
       FROM "ProductVariant" v JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId"
       LEFT JOIN "InventoryBalance" b ON b."variantId"=v.id AND b."organizationId"=v."organizationId" AND b."warehouseId"=${warehouseId}::uuid
       WHERE v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
-      AND COALESCE(b.quantity,0)<=p."lowStockThreshold" ORDER BY v.sku LIMIT 100`;
+      AND p."isService"=false AND COALESCE(b.quantity,0)<=p."lowStockThreshold" ORDER BY v.sku LIMIT 100`;
   }
   /**
    * Qué conviene comprar para cubrir otro período igual: lo vendido (neto de devoluciones)
@@ -231,6 +231,7 @@ export class InventoryService {
         LEFT JOIN pending n ON n."variantId"=v.id
         LEFT JOIN latest t ON t."variantId"=v.id
         WHERE v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL
+          AND p."isService"=false
       )
       SELECT "variantId", sku, name, trim_scale(quantity)::text AS quantity, trim_scale(sold)::text AS sold,
         trim_scale(pending)::text AS pending, trim_scale(suggested)::text AS suggested,

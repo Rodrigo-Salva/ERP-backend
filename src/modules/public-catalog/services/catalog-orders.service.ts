@@ -44,6 +44,7 @@ export class CatalogOrdersService {
       where: {
         organizationId: org.id,
         archivedAt: null,
+        isService: false,
         id: { in: input.items.map((i) => i.productId) },
       },
       select: {

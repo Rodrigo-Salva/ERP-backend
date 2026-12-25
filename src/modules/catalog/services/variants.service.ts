@@ -36,7 +36,7 @@ export class VariantsService {
         ...(productId ? { productId } : {}),
         ...(q.favorite ? { favorite: true } : {}),
         archivedAt: q.status === 'archived' ? { not: null } : null,
-        product: { archivedAt: null },
+        product: { archivedAt: null, isService: false },
         ...(q.q
           ? {
               OR: [

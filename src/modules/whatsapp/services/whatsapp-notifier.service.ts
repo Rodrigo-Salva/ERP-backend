@@ -240,7 +240,11 @@ export class WhatsappNotifierService {
       const variantIds = [...new Set(lines.map((l) => l.variantId))];
       if (!variantIds.length) return;
       const variants = await this.domain.db.productVariant.findMany({
-        where: { organizationId: actor.organizationId, id: { in: variantIds } },
+        where: {
+          organizationId: actor.organizationId,
+          id: { in: variantIds },
+          product: { isService: false },
+        },
         select: {
           id: true,
           sku: true,

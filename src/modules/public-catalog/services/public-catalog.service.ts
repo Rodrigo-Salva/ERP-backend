@@ -23,7 +23,7 @@ export class PublicCatalogService {
   async show(slug: string) {
     const org = await this.organization(slug);
     const products = await this.domain.db.product.findMany({
-      where: { organizationId: org.id, archivedAt: null },
+      where: { organizationId: org.id, archivedAt: null, isService: false },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: MAX_ITEMS,
       select: {
