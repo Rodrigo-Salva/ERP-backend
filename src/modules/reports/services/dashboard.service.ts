@@ -7,6 +7,7 @@ import {
   dayRange,
 } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
+import { OperationsSummaryService } from './operations-summary.service';
 import { ReportSupportService } from './report-support.service';
 import { SalesReportService } from './sales-report.service';
 
@@ -17,6 +18,7 @@ export class DashboardService {
     private readonly domain: DomainService,
     private readonly support: ReportSupportService,
     private readonly sales: SalesReportService,
+    private readonly operations: OperationsSummaryService,
   ) {}
 
   async dashboard(actor: Actor, branchId?: string) {
@@ -24,23 +26,28 @@ export class DashboardService {
     const zone = await this.support.zoneOf(actor, branchId);
     const period = dayRange(zone);
     const query = { page: 1, limit: 20, branchId };
-    const [summary, trend, open, lowStockAlerts] = await Promise.all([
-      this.sales.summary(actor, { ...period, ...query }),
-      // Últimos 7 días (hoy incluido) para la gráfica del panel.
-      this.sales.series(actor, {
-        ...query,
-        from: dayBounds(zone, addDaysToKey(dayKey(new Date(), zone), -6)).from!,
-        to: period.to,
-      }),
-      this.domain.db.cashSession.count({
-        where: {
-          ...scope.where,
-          closedAt: null,
-          ...(scope.member.role === 'CASHIER' ? { actorId: actor.userId } : {}),
-        },
-      }),
-      this.lowStockAlerts(actor, scope.where),
-    ]);
+    const [summary, trend, open, lowStockAlerts, operations] =
+      await Promise.all([
+        this.sales.summary(actor, { ...period, ...query }),
+        // Últimos 7 días (hoy incluido) para la gráfica del panel.
+        this.sales.series(actor, {
+          ...query,
+          from: dayBounds(zone, addDaysToKey(dayKey(new Date(), zone), -6))
+            .from!,
+          to: period.to,
+        }),
+        this.domain.db.cashSession.count({
+          where: {
+            ...scope.where,
+            closedAt: null,
+            ...(scope.member.role === 'CASHIER'
+              ? { actorId: actor.userId }
+              : {}),
+          },
+        }),
+        this.lowStockAlerts(actor, scope.where),
+        this.operations.summarize(scope, period, zone),
+      ]);
     return {
       period,
       timeZone: zone,
@@ -48,6 +55,7 @@ export class DashboardService {
       trend,
       openCashSessions: open,
       lowStockAlerts,
+      operations,
     };
   }
 
@@ -63,7 +71,7 @@ export class DashboardService {
     if (!warehouses.length) return 0;
     const ids = Prisma.join(warehouses.map((w) => Prisma.sql`${w.id}::uuid`));
     const count = await this.domain.db.$queryRaw<Array<{ count: bigint }>>(
-      Prisma.sql`SELECT count(*) FROM "Warehouse" w CROSS JOIN "ProductVariant" v JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId" LEFT JOIN "InventoryBalance" b ON b."warehouseId"=w.id AND b."variantId"=v.id AND b."organizationId"=v."organizationId" WHERE w.id IN (${ids}) AND v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL AND COALESCE(b.quantity,0)<=p."lowStockThreshold"`,
+      Prisma.sql`SELECT count(*) FROM "Warehouse" w CROSS JOIN "ProductVariant" v JOIN "Product" p ON p.id=v."productId" AND p."organizationId"=v."organizationId" LEFT JOIN "InventoryBalance" b ON b."warehouseId"=w.id AND b."variantId"=v.id AND b."organizationId"=v."organizationId" WHERE w.id IN (${ids}) AND v."organizationId"=${actor.organizationId}::uuid AND v."archivedAt" IS NULL AND p."archivedAt" IS NULL AND p."isService"=false AND COALESCE(b.quantity,0)<=p."lowStockThreshold"`,
     );
     return Number(count[0]?.count ?? 0);
   }

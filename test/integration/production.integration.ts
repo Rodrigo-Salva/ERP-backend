@@ -402,6 +402,14 @@ describe('Producción y recetas', () => {
     ).toBeGreaterThanOrEqual(new Date(runs[1]!.createdAt as string).getTime());
     await get('production-runs?limit=1').expect(200);
     await get('production-runs?limit=1000').expect(400);
+
+    // El panel resume lo producido hoy.
+    const today = (await get('dashboard').expect(200)).body.operations
+      .production as Body;
+    expect(today.runsToday).toBe(2);
+    expect(Number(today.unitsToday)).toBe(
+      runs.reduce((sum, r) => sum + Number(r.quantity), 0),
+    );
   });
 
   it('exige sesión y no mezcla las recetas ni las producciones de otra tienda', async () => {

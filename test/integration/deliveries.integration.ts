@@ -320,6 +320,19 @@ describe('Reparto', () => {
     expect(await ids('stage=PENDING')).not.toContain(first.id);
     await get('deliveries?stage=INVENTADA').expect(400);
 
+    // El panel cuenta los pedidos de cada etapa igual que el tablero.
+    const board = (await get('deliveries').expect(200)).body.items as Body[];
+    const inStage = (stage: string) =>
+      board.filter((i) => i.stage === stage).length;
+    expect(
+      (await get('dashboard').expect(200)).body.operations.deliveries,
+    ).toEqual({
+      pending: inStage('PENDING'),
+      assigned: inStage('ASSIGNED'),
+      onTheWay: inStage('ON_THE_WAY'),
+    });
+    expect(inStage('ON_THE_WAY')).toBeGreaterThanOrEqual(1);
+
     const loaded = (await get('couriers').expect(200)).body.items as Body[];
     expect(loaded.find((c) => c.id === rosa.id)).toMatchObject({
       openOrders: 2,
