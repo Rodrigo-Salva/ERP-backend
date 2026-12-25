@@ -1,9 +1,31 @@
 import { z } from 'zod';
-import { amount, uuid } from '../../../common/domain/input';
+import { amount, rate, uuid } from '../../../common/domain/input';
 
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Hora HH:MM');
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Mes AAAA-MM');
 const note = z.string().trim().max(300);
+/** Turnos por día de la semana (0 = domingo); los días que faltan son de descanso. */
+const shifts = z
+  .partialRecord(
+    z.enum(['0', '1', '2', '3', '4', '5', '6']),
+    z
+      .object({ start: hhmm, end: hhmm.optional() })
+      .strict()
+      .refine(
+        (s) => !s.end || s.start < s.end,
+        'La salida debe ser posterior a la entrada',
+      ),
+  )
+  .refine((s) => Object.keys(s).length > 0, 'Indica al menos un día');
+/** Multiplicador de la hora extra (1.25 = 25 % más); 0 = no se pagan. */
+const multiplier = z
+  .string()
+  .regex(/^\d{1,2}(\.\d{1,2})?$/)
+  .refine((v) => Number(v) <= 10, 'Máximo 10');
+const dailyHours = z
+  .string()
+  .regex(/^\d{1,2}(\.\d{1,2})?$/)
+  .refine((v) => Number(v) >= 1 && Number(v) <= 24, 'Entre 1 y 24 horas');
 
 export const employeeSchema = z
   .object({
@@ -16,6 +38,16 @@ export const employeeSchema = z
     /** Hora de entrada del turno; con ella se miden las tardanzas. */
     shiftStart: hhmm.nullable().optional(),
     lateToleranceMin: z.number().int().min(0).max(120).optional(),
+    /** % de comisión sobre lo que atiende o vende (0 = sin comisión). */
+    /** Turnos por día; si se indica, reemplaza a la hora de entrada única. */
+    shifts: shifts.nullable().optional(),
+    overtimeMultiplier: multiplier.optional(),
+    dailyHours: dailyHours.optional(),
+    commissionRate: rate.optional(),
+    /** Profesional de la agenda: cobra comisión por las citas que atiende. */
+    professionalId: uuid.nullable().optional(),
+    /** Usuario del sistema: cobra comisión por las ventas que registra. */
+    userId: uuid.nullable().optional(),
   })
   .strict();
 export const employeePatch = z
@@ -26,6 +58,12 @@ export const employeePatch = z
     baseSalary: amount.optional(),
     shiftStart: hhmm.nullable().optional(),
     lateToleranceMin: z.number().int().min(0).max(120).optional(),
+    shifts: shifts.nullable().optional(),
+    overtimeMultiplier: multiplier.optional(),
+    dailyHours: dailyHours.optional(),
+    commissionRate: rate.optional(),
+    professionalId: uuid.nullable().optional(),
+    userId: uuid.nullable().optional(),
     archived: z.boolean().optional(),
   })
   .strict()
