@@ -19,6 +19,10 @@ import {
   uuid,
 } from '../../../common/domain/input';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
+import { appointmentQuery } from '../../appointments/dto/appointments.input';
+import type { AppointmentQuery } from '../../appointments/dto/appointments.input';
+import { monthQuery } from '../../payroll/dto/payroll.input';
+import type { MonthQuery } from '../../payroll/dto/payroll.input';
 import { ReportType, reportTypeSchema } from '../dto/report-type';
 import { DashboardService } from '../services/dashboard.service';
 import { ProfitabilityService } from '../services/profitability.service';
@@ -158,6 +162,40 @@ export class ReportsController {
       format,
     );
     return this.send(response, file, 'proyeccion-caja', format);
+  }
+
+  @Get('payroll-report/:format')
+  async payrollExport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('format', new InputPipe(z.enum(['csv', 'xlsx'])))
+    format: 'csv' | 'xlsx',
+    @Query(new InputPipe(monthQuery)) q: MonthQuery,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const file = await this.exports.payrollFile(
+      actor(req, org),
+      q.month,
+      format,
+    );
+    return this.send(response, file, `sueldos-${q.month}`, format);
+  }
+
+  @Get('appointments-report/:format')
+  async appointmentsExport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('format', new InputPipe(z.enum(['csv', 'xlsx'])))
+    format: 'csv' | 'xlsx',
+    @Query(new InputPipe(appointmentQuery)) q: AppointmentQuery,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const file = await this.exports.appointmentsFile(
+      actor(req, org),
+      q,
+      format,
+    );
+    return this.send(response, file, 'citas', format);
   }
 
   private send(
