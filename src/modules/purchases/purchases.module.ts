@@ -11,5 +11,6 @@ import { PurchasesController } from './controllers/purchases.controller';
   imports: [DomainModule, InventoryModule, CashModule, WhatsappModule],
   controllers: [PurchasesController],
   providers: [PurchasesService, SupplierAccountService, PurchaseReturnsService],
+  exports: [SupplierAccountService],
 })
 export class PurchasesModule {}

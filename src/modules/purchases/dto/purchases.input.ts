@@ -12,6 +12,8 @@ export const supplierSchema = z
     email: z.email().max(254).nullable().optional(),
     phone: z.string().max(40).nullable().optional(),
     address: z.string().max(300).nullable().optional(),
+    /** Días de plazo que da el proveedor para pagar una compra al crédito. */
+    paymentTermDays: z.number().int().min(0).max(365).optional(),
   })
   .strict();
 export const supplierPatch = supplierSchema
@@ -43,6 +45,8 @@ export const receiptSchema = z
   .object({
     /** La mercadería queda debiéndose al proveedor. */
     credit: z.boolean().optional(),
+    /** Fecha límite de pago; si falta, hoy más el plazo del proveedor. */
+    dueOn: z.iso.date().optional(),
     lines: z
       .array(
         z

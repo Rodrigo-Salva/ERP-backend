@@ -1,3 +1,4 @@
+import { addDaysToKey, dayKey } from '../../../common/domain/time';
 import {
   BadRequestException,
   ConflictException,
@@ -326,10 +327,24 @@ export class PurchasesService {
         if (new Set(body.lines.map((l) => l.lineId)).size !== body.lines.length)
           throw new BadRequestException('Línea duplicada');
         let credit = new Prisma.Decimal(0);
+        let dueOn: Date | undefined;
         if (body.credit) {
-          const { moneyPrecision } = await tx.organization.findUniqueOrThrow({
-            where: { id: actor.organizationId },
+          const { moneyPrecision, timeZone } =
+            await tx.organization.findUniqueOrThrow({
+              where: { id: actor.organizationId },
+            });
+          const { paymentTermDays } = await tx.supplier.findFirstOrThrow({
+            where: {
+              id: order.supplierId,
+              organizationId: actor.organizationId,
+            },
           });
+          const today = dayKey(new Date(), timeZone);
+          if (body.dueOn && body.dueOn < today)
+            throw new BadRequestException(
+              'La fecha de pago no puede ser anterior a hoy',
+            );
+          dueOn = new Date(body.dueOn ?? addDaysToKey(today, paymentTermDays));
           credit = body.lines
             .reduce(
               (total, l) =>
@@ -341,6 +356,7 @@ export class PurchasesService {
         const receipt = await tx.goodsReceipt.create({
           data: {
             credit,
+            dueOn,
             organizationId: actor.organizationId,
             branchId: order.branchId,
             purchaseOrderId: id,

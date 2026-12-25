@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Actor, DomainService } from '../../../common/domain/domain.service';
+import { dayKey } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
 import { CashService } from '../../cash/services/cash.service';
 import {
@@ -20,14 +21,21 @@ export class SupplierAccountService {
     private readonly cash: CashService,
   ) {}
 
-  /** Deuda por proveedor con dos consultas para toda la lista. */
-  async balances(
+  /** Compras al crédito y lo ya descontado (pagos y devoluciones) por proveedor. */
+  private async ledger(
     db: Prisma.TransactionClient,
     organizationId: string,
     ids: string[],
-  ): Promise<Map<string, Prisma.Decimal>> {
-    const totals = new Map<string, Prisma.Decimal>();
-    if (!ids.length) return totals;
+  ) {
+    const zero = () => new Prisma.Decimal(0);
+    const ledger = new Map<
+      string,
+      {
+        credits: { id: string; amount: Prisma.Decimal; dueOn: string }[];
+        settled: Prisma.Decimal;
+      }
+    >(ids.map((id) => [id, { credits: [], settled: zero() }]));
+    if (!ids.length) return ledger;
     const [receipts, payments, returns] = await Promise.all([
       db.goodsReceipt.findMany({
         where: {
@@ -35,7 +43,13 @@ export class SupplierAccountService {
           credit: { gt: 0 },
           order: { supplierId: { in: ids } },
         },
-        select: { credit: true, order: { select: { supplierId: true } } },
+        select: {
+          id: true,
+          credit: true,
+          dueOn: true,
+          createdAt: true,
+          order: { select: { supplierId: true } },
+        },
       }),
       db.supplierPayment.groupBy({
         by: ['supplierId'],
@@ -54,13 +68,136 @@ export class SupplierAccountService {
         },
       }),
     ]);
-    const add = (id: string, amount: Prisma.Decimal) =>
-      totals.set(id, (totals.get(id) ?? new Prisma.Decimal(0)).plus(amount));
-    for (const r of receipts) add(r.order.supplierId, r.credit);
-    for (const r of returns) add(r.order.supplierId, r.creditApplied.negated());
-    for (const p of payments)
-      add(p.supplierId, (p._sum.amount ?? new Prisma.Decimal(0)).negated());
+    for (const r of receipts)
+      ledger.get(r.order.supplierId)?.credits.push({
+        id: r.id,
+        amount: r.credit,
+        dueOn: (r.dueOn ?? r.createdAt).toISOString().slice(0, 10),
+      });
+    for (const r of returns) {
+      const entry = ledger.get(r.order.supplierId);
+      if (entry) entry.settled = entry.settled.plus(r.creditApplied);
+    }
+    for (const p of payments) {
+      const entry = ledger.get(p.supplierId);
+      if (entry) entry.settled = entry.settled.plus(p._sum.amount ?? zero());
+    }
+    return ledger;
+  }
+
+  /** Deuda por proveedor con pocas consultas para toda la lista. */
+  async balances(
+    db: Prisma.TransactionClient,
+    organizationId: string,
+    ids: string[],
+  ): Promise<Map<string, Prisma.Decimal>> {
+    const totals = new Map<string, Prisma.Decimal>();
+    for (const [id, { credits, settled }] of await this.ledger(
+      db,
+      organizationId,
+      ids,
+    ))
+      totals.set(
+        id,
+        credits
+          .reduce((sum, c) => sum.plus(c.amount), new Prisma.Decimal(0))
+          .minus(settled),
+      );
     return totals;
+  }
+
+  /**
+   * Lo pendiente de cada compra: lo pagado y devuelto se descuenta de la más
+   * antigua primero. Devuelve solo lo que aún se debe.
+   */
+  async openItems(
+    db: Prisma.TransactionClient,
+    organizationId: string,
+    ids: string[],
+  ) {
+    const open = new Map<
+      string,
+      { id: string; dueOn: string; open: Prisma.Decimal }[]
+    >();
+    for (const [id, { credits, settled }] of await this.ledger(
+      db,
+      organizationId,
+      ids,
+    )) {
+      let left = settled;
+      const items: { id: string; dueOn: string; open: Prisma.Decimal }[] = [];
+      for (const c of [...credits].sort((a, b) =>
+        a.dueOn.localeCompare(b.dueOn),
+      )) {
+        const covered = Prisma.Decimal.min(left, c.amount);
+        left = left.minus(covered);
+        if (c.amount.gt(covered))
+          items.push({
+            id: c.id,
+            dueOn: c.dueOn,
+            open: c.amount.minus(covered),
+          });
+      }
+      open.set(id, items);
+    }
+    return open;
+  }
+
+  /** Resumen de vencimientos de un proveedor frente al día de hoy. */
+  private due(items: { dueOn: string; open: Prisma.Decimal }[], today: string) {
+    const late = items.filter((i) => i.dueOn < today);
+    return {
+      overdue: late.reduce((sum, i) => sum.plus(i.open), new Prisma.Decimal(0)),
+      nextDueOn: items[0]?.dueOn ?? null,
+      oldestDueOn: late[0]?.dueOn ?? null,
+    };
+  }
+
+  /** Lo que se debe a cada proveedor, con lo vencido primero. */
+  async payables(actor: Actor) {
+    await this.domain.authorize(this.domain.db, actor, 'manage');
+    return this.payablesOf(actor.organizationId);
+  }
+
+  /** Lo mismo sin permisos: para quien ya los validó (el panel de inicio). */
+  async payablesOf(organizationId: string) {
+    const { timeZone } = await this.domain.db.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { timeZone: true },
+    });
+    const today = dayKey(new Date(), timeZone);
+    const suppliers = await this.domain.db.supplier.findMany({
+      where: { organizationId },
+      select: { id: true, name: true, phone: true, paymentTermDays: true },
+    });
+    const open = await this.openItems(
+      this.domain.db,
+      organizationId,
+      suppliers.map((s) => s.id),
+    );
+    const zero = new Prisma.Decimal(0);
+    const items = suppliers
+      .map((s) => {
+        const list = open.get(s.id) ?? [];
+        return {
+          ...s,
+          balance: list.reduce((sum, i) => sum.plus(i.open), zero),
+          ...this.due(list, today),
+        };
+      })
+      .filter((s) => s.balance.gt(0))
+      .sort(
+        (a, b) =>
+          Number(b.overdue.gt(0)) - Number(a.overdue.gt(0)) ||
+          (a.nextDueOn ?? '').localeCompare(b.nextDueOn ?? '') ||
+          a.name.localeCompare(b.name),
+      );
+    return {
+      today,
+      total: items.reduce((sum, s) => sum.plus(s.balance), zero),
+      overdue: items.reduce((sum, s) => sum.plus(s.overdue), zero),
+      items,
+    };
   }
 
   async balance(
@@ -86,8 +223,13 @@ export class SupplierAccountService {
     await this.domain.authorize(this.domain.db, actor, 'manage');
     await this.find(actor, id);
     const { organizationId } = actor;
-    const [balance, receipts, payments, returns] = await Promise.all([
+    const { timeZone } = await this.domain.db.organization.findUniqueOrThrow({
+      where: { id: organizationId },
+      select: { timeZone: true },
+    });
+    const [balance, open, receipts, payments, returns] = await Promise.all([
       this.balance(this.domain.db, organizationId, id),
+      this.openItems(this.domain.db, organizationId, [id]),
       this.domain.db.goodsReceipt.findMany({
         where: {
           organizationId,
@@ -120,6 +262,7 @@ export class SupplierAccountService {
         at: r.createdAt,
         detail: '',
         amount: r.credit,
+        dueOn: (r.dueOn ?? r.createdAt).toISOString().slice(0, 10),
         fromCash: false,
         voided: false,
       })),
@@ -142,7 +285,12 @@ export class SupplierAccountService {
         voided: p.voidedBy !== null,
       })),
     ].sort((a, b) => b.at.getTime() - a.at.getTime());
-    return { balance, entries };
+    const items = open.get(id) ?? [];
+    return {
+      balance,
+      ...this.due(items, dayKey(new Date(), timeZone)),
+      entries,
+    };
   }
 
   async pay(

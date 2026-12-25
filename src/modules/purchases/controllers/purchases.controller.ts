@@ -73,6 +73,14 @@ export class PurchasesController {
     return this.returns.giveBack(actor(req, org), id, body, key);
   }
 
+  @Get('suppliers/payables')
+  payables(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+  ) {
+    return this.accounts.payables(actor(req, org));
+  }
+
   @Get('suppliers/:id/account')
   account(
     @Req() req: AuthenticatedRequest,

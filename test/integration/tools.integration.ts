@@ -1,3 +1,4 @@
+import { addDaysToKey, dayKey } from '../../src/common/domain/time';
 import { ean13Check } from '../../src/modules/catalog/services/internal-barcodes.service';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -692,6 +693,109 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     });
   });
 
+  it('fija el plazo de pago y avisa lo vencido, pagando primero lo más antiguo', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const supplier = (
+      await post('suppliers', {
+        name: 'Panadería Mayorista',
+        paymentTermDays: 15,
+      }).expect(201)
+    ).body as Body;
+    await post('suppliers', { name: 'X', paymentTermDays: 400 }).expect(400);
+    const buy = async (cost: string, extra: Body = {}, status = 201) => {
+      const order = (
+        await post('purchase-orders', {
+          warehouseId: warehouse,
+          supplierId: supplier.id,
+          lines: [{ variantId: variant.id, quantity: '10', unitCost: cost }],
+        }).expect(201)
+      ).body as Body;
+      await post(`purchase-orders/${order.id}/send`, {}).expect(201);
+      await post(`purchase-orders/${order.id}/receipts`, {
+        credit: true,
+        ...extra,
+        lines: [
+          {
+            lineId: (order.lines as Body[])[0]!.id,
+            quantity: '10',
+            unitCost: cost,
+          },
+        ],
+      }).expect(status);
+    };
+    // El plazo corre desde el día de la organización (Lima), no el de UTC.
+    const days = (offset: number) =>
+      addDaysToKey(dayKey(new Date(), 'America/Lima'), offset);
+    await buy('6.00'); // sin fecha: hoy + 15 días del proveedor
+    await buy('4.00', { dueOn: days(30) });
+    await buy('1.00', { dueOn: days(-3) }, 400); // no puede ser del pasado
+    const receipts = await prisma.goodsReceipt.findMany({
+      where: { organizationId: org, order: { supplierId: supplier.id } },
+      orderBy: { credit: 'desc' },
+    });
+    const dueOf = (credit: string) =>
+      receipts
+        .find((r) => r.credit.toString() === credit)
+        ?.dueOn?.toISOString()
+        .slice(0, 10);
+    expect(receipts).toHaveLength(2);
+    expect(dueOf('60')).toBe(days(15));
+    expect(dueOf('40')).toBe(days(30));
+    // Una compra anterior que ya venció (las recepciones no se pueden editar).
+    const first = receipts[0]!;
+    await prisma.goodsReceipt.create({
+      data: {
+        organizationId: org,
+        branchId: first.branchId,
+        purchaseOrderId: first.purchaseOrderId,
+        actorId: first.actorId,
+        lines: [],
+        credit: 50,
+        dueOn: new Date(days(-1)),
+      },
+    });
+    const lists = async () =>
+      (await get('suppliers/payables').expect(200)).body as Body;
+    const mine = async () =>
+      ((await lists()).items as Body[]).find((s) => s.id === supplier.id);
+    expect(await mine()).toMatchObject({
+      balance: '150',
+      overdue: '50',
+      oldestDueOn: days(-1),
+      nextDueOn: days(-1),
+    });
+    expect(
+      ((await lists()).items as Body[])[0]!.id, // lo vencido va primero
+    ).toBe(supplier.id);
+    expect(
+      (await get(`suppliers/${supplier.id}/account`).expect(200)).body,
+    ).toMatchObject({ balance: '150', overdue: '50' });
+    const payables = (
+      (await get('dashboard').expect(200)).body.operations as Body
+    ).payables as Body;
+    expect(Number(payables.overdue)).toBeGreaterThanOrEqual(50);
+    expect(payables.overdueSuppliers).toBeGreaterThanOrEqual(1);
+    // Un pago parcial cubre primero la compra más antigua.
+    await post(`suppliers/${supplier.id}/payments`, { amount: '20.00' }).expect(
+      201,
+    );
+    expect(await mine()).toMatchObject({ balance: '130', overdue: '30' });
+    await post(`suppliers/${supplier.id}/payments`, { amount: '30.00' }).expect(
+      201,
+    );
+    expect(await mine()).toMatchObject({
+      balance: '100',
+      overdue: '0',
+      nextDueOn: days(15),
+    });
+    await post(`suppliers/${supplier.id}/payments`, {
+      amount: '100.00',
+    }).expect(201);
+    expect(await mine()).toBeUndefined();
+  });
+
   it('devuelve mercadería al proveedor: baja stock, la deuda y el reembolso', async () => {
     const { session } = await till();
     const variant = await prisma.productVariant.findFirstOrThrow({
@@ -905,6 +1009,111 @@ describe('Importación, ganancia y sugerencia de compra', () => {
       day(10),
       day(20),
     ]);
+  });
+
+  it('da de baja lo vencido como merma y puede impedir vender mercadería vencida', async () => {
+    await post('products/import', {
+      warehouseId: warehouse,
+      rows: [
+        row('LECHE-VENC', { initialStock: '10' }),
+        row('QUESO-VENC', { initialStock: '5' }),
+      ],
+    }).expect(201);
+    const variantOf = (sku: string) =>
+      prisma.productVariant.findFirstOrThrow({
+        where: { organizationId: org, sku },
+      });
+    const leche = await variantOf('LECHE-VENC');
+    const queso = await variantOf('QUESO-VENC');
+    const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const batch = async (variantId: string, quantity: string, on: string) =>
+      (
+        await post('inventory/expiry', {
+          warehouseId: warehouse,
+          variantId,
+          quantity,
+          expiresOn: on,
+        }).expect(201)
+      ).body as Body;
+    const stock = async (variantId: string) =>
+      (
+        await prisma.inventoryBalance.findFirstOrThrow({
+          where: { organizationId: org, warehouseId: warehouse, variantId },
+        })
+      ).quantity.toString();
+
+    // 10 en stock: 2 del lote lejano, 7 del próximo y 1 del vencido.
+    const old = await batch(leche.id, '6', day(-3));
+    await batch(leche.id, '7', day(10));
+    await batch(leche.id, '2', day(200));
+    await post('inventory/expiry/' + old.id + '/write-off', {
+      reason: 'x',
+    }).expect(400); // motivo muy corto
+    await post(`inventory/expiry/${randomUUID()}/write-off`, {}).expect(404);
+    const key = `key-${randomUUID()}`;
+    const written = (
+      await post(`inventory/expiry/${old.id}/write-off`, {}, key).expect(201)
+    ).body as Body;
+    expect(written).toMatchObject({ id: old.id, quantity: '1' });
+    expect(Number(written.loss)).toBeCloseTo(6, 2); // 1 unidad a costo 6
+    expect(await stock(leche.id)).toBe('9');
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({
+      where: {
+        organizationId: org,
+        variantId: leche.id,
+        reason: 'Merma: vencido',
+      },
+    });
+    expect(movement).toMatchObject({ kind: 'ADJUSTMENT' });
+    expect(movement.delta.toString()).toBe('-1');
+    // El reintento con la misma clave no vuelve a descontar; con otra, ya no queda nada.
+    await post(`inventory/expiry/${old.id}/write-off`, {}, key).expect(201);
+    expect(await stock(leche.id)).toBe('9');
+    await post(`inventory/expiry/${old.id}/write-off`, {}).expect(409);
+    const left = (await get('inventory/expiring?days=30').expect(200)).body
+      .items as Body[];
+    expect(left.filter((i) => i.sku === 'LECHE-VENC')).toEqual([
+      expect.objectContaining({ quantity: '7', expired: false }),
+    ]);
+
+    // La baja cuenta como pérdida del mes, junto con las demás mermas.
+    const results = (await get('monthly-results?months=1').expect(200)).body;
+    expect(
+      (results.shrinkageReasons as Body[]).find(
+        (r) => r.reason === 'Merma: vencido',
+      ),
+    ).toMatchObject({ units: '1.000' });
+
+    // Por omisión se puede vender aunque haya unidades vencidas...
+    const { session, cash } = await till();
+    await batch(queso.id, '5', day(-2));
+    const sell = async (quantity: string) => {
+      const draft = (
+        await post('sales', {
+          warehouseId: warehouse,
+          cashSessionId: session,
+          lines: [{ variantId: queso.id, quantity }],
+        }).expect(201)
+      ).body as Body;
+      return post(`sales/${draft.id}/confirm`, {
+        payments: [{ methodId: cash, amount: '100.00' }],
+      });
+    };
+    expect((await sell('1')).status).toBe(201);
+    // ...pero con la opción encendida se rechaza hasta darlas de baja.
+    await patch('settings', { blockExpiredSales: true }).expect(200);
+    const blocked = await sell('1');
+    expect(blocked.status).toBe(409);
+    expect(blocked.body).toMatchObject({ code: 'EXPIRED_STOCK' });
+    expect(await stock(queso.id)).toBe('4');
+    const expired = (
+      (await get('inventory/expiring?days=0').expect(200)).body.items as Body[]
+    ).find((i) => i.sku === 'QUESO-VENC')!;
+    expect(expired).toMatchObject({ quantity: '4', expired: true });
+    await post(`inventory/expiry/${expired.id}/write-off`, {}).expect(201);
+    expect(await stock(queso.id)).toBe('0');
+    await patch('settings', { blockExpiredSales: false }).expect(200);
   });
 
   it('aplica la promoción "3 por 25" al vender', async () => {
