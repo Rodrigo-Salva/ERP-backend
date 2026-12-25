@@ -2,10 +2,12 @@ import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { config } from 'dotenv';
+import ExcelJS from 'exceljs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import request from 'supertest';
-import { dayKey } from '../../src/common/domain/time';
+import { addDaysToKey, dayKey, zonedTime } from '../../src/common/domain/time';
+import { weekdayOf } from '../../src/modules/payroll/domain/shifts';
 import { Environment } from '../../src/config/environment';
 import { configureApp } from '../../src/configure-app';
 import { PrismaService } from '../../src/database/prisma.service';
@@ -23,6 +25,15 @@ if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test'))
 type Body = Record<string, any>;
 type Who = { org: string; token: string };
 const ZONE = 'America/Lima';
+
+const binary = (
+  res: import('superagent').Response,
+  done: (err: Error | null, body: Buffer) => void,
+) => {
+  const chunks: Buffer[] = [];
+  res.on('data', (chunk: Buffer) => chunks.push(chunk));
+  res.on('end', () => done(null, Buffer.concat(chunks)));
+};
 
 /** Mes anterior (AAAA-MM): ya terminó, así que sus días se pueden anotar y pagar sin depender de la fecha. */
 const today = dayKey(new Date(), ZONE);
@@ -419,6 +430,52 @@ describe('Asistencia y sueldos', () => {
     expect(frozen.paidAt).not.toBeNull();
   });
 
+  it('exporta la planilla del mes en CSV y Excel, con lo ya pagado', async () => {
+    const csv = (await get(`payroll-report/csv?month=${previous}`).expect(200))
+      .text;
+    expect(csv).toContain('"Persona"');
+    expect(csv).toContain('Rosa Quispe');
+    expect(csv).toContain('Juan Pérez');
+    const xlsx = await get(`payroll-report/xlsx?month=${previous}`)
+      .buffer(true)
+      .parse(binary)
+      .expect(200);
+    expect(xlsx.type).toContain('spreadsheetml');
+    expect(xlsx.headers['content-disposition']).toContain(
+      `tendio-sueldos-${previous}`,
+    );
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(xlsx.body as ArrayBuffer);
+    const sheet = book.getWorksheet('Planilla')!;
+    expect(sheet.getCell('A5').value).toBe('Persona');
+    const names: unknown[] = [];
+    sheet.eachRow((r) => names.push(r.getCell(1).value));
+    expect(names).toEqual(
+      expect.arrayContaining(['Rosa Quispe', 'Juan Pérez']),
+    );
+    // Rosa ya cobró: la hoja trae sus cifras congeladas (2550 netos).
+    let rosaNet: unknown;
+    sheet.eachRow((r) => {
+      if (r.getCell(1).value === 'Rosa Quispe') rosaNet = r.getCell(16).value;
+    });
+    expect(rosaNet).toBe(2550);
+
+    await get('payroll-report/csv?month=2026-13').expect(400);
+    await get('payroll-report/csv').expect(400);
+    await get('payroll-report/pdf?month=' + previous).expect(400);
+    await request(http)
+      .get(path(`payroll-report/csv?month=${previous}`))
+      .expect(401);
+    expect(
+      (await get(`payroll-report/csv?month=${previous}`, rival).expect(200))
+        .text,
+    ).not.toContain('Rosa Quispe');
+    await request(http)
+      .get(path(`payroll-report/csv?month=${previous}`, rival.org))
+      .auth(shop.token, { type: 'bearer' })
+      .expect(404);
+  });
+
   it('no paga si los adelantos superan el sueldo, y paga cero sin generar gasto', async () => {
     await post('payroll/adjustments', {
       employeeId: ids.juan,
@@ -597,6 +654,349 @@ describe('Asistencia y sueldos', () => {
     expect(await ownerSees(`payroll?month=${previous}`)).toContain(
       'Ernesto Norte',
     );
+  });
+
+  it('suma la comisión al sueldo: lo que atiende su profesional y lo que vende su usuario, neto de anulaciones', async () => {
+    const owner = await prisma.membership.findFirstOrThrow({
+      where: { organizationId: shop.org },
+    });
+    const keyed = (resource: string, body: Body) =>
+      request(http)
+        .post(path(resource))
+        .auth(shop.token, { type: 'bearer' })
+        .set('Idempotency-Key', randomUUID())
+        .send(body);
+
+    // Un profesional con servicio, dos citas cobradas y una de ellas anulada.
+    const stylist = (
+      await post('professionals', {
+        branchId: ids.branch,
+        name: 'Lucía Torres',
+        workDays: [0, 1, 2, 3, 4, 5, 6],
+      }).expect(201)
+    ).body.id as string;
+    const service = (
+      await post('services', {
+        name: 'Corte',
+        durationMin: 30,
+        price: '100.00',
+      }).expect(201)
+    ).body.id as string;
+    const customer = (
+      await post('customers', { name: 'Clienta', consent: true }).expect(201)
+    ).body.id as string;
+    const register = await prisma.cashRegister.findFirstOrThrow({
+      where: { organizationId: shop.org },
+    });
+    const session = (
+      await keyed('cash-sessions', {
+        cashRegisterId: register.id,
+        opening: '0.00',
+      }).expect(201)
+    ).body.id as string;
+    const cash = await prisma.paymentMethod.findFirstOrThrow({
+      where: { organizationId: shop.org, isCash: true },
+    });
+    const future = addDaysToKey(today, 3);
+    const charged: Body[] = [];
+    for (const time of ['10:00', '11:00']) {
+      const booked = (
+        await post('appointments', {
+          customerId: customer,
+          professionalId: stylist,
+          serviceId: service,
+          startsAt: zonedTime(ZONE, future, time).toISOString(),
+        }).expect(201)
+      ).body;
+      charged.push(
+        (
+          await keyed(`appointments/${booked.id}/charge`, {
+            methodId: cash.id,
+            cashSessionId: session,
+          }).expect(201)
+        ).body,
+      );
+    }
+    await keyed(`sales/${charged[1]!.saleId}/cancel`, {
+      reason: 'Se arrepintió',
+      methodId: cash.id,
+      cashSessionId: session,
+      restock: false,
+    }).expect(201);
+    // Una venta suelta del usuario vendedor, de 200.
+    const loose = await prisma.sale.create({
+      data: {
+        organizationId: shop.org,
+        branchId: ids.branch!,
+        warehouseId: (
+          await prisma.warehouse.findFirstOrThrow({
+            where: { organizationId: shop.org },
+          })
+        ).id,
+        cashSessionId: session,
+        actorId: owner.userId,
+        status: 'CONFIRMED',
+        folio: 'SUELTA-00000001',
+        currency: 'PEN',
+        moneyPrecision: 2,
+        taxRate: 0,
+        taxIncluded: false,
+        total: '200',
+        gross: '200',
+        storeSnapshot: {},
+        confirmedAt: new Date(),
+      },
+    });
+    // Todo ocurrió "el mes pasado" para poder pagarlo.
+    const lastMonth = new Date(`${day(10)}T17:00:00Z`);
+    await prisma.appointment.updateMany({
+      where: { organizationId: shop.org, professionalId: stylist },
+      data: { paidAt: lastMonth },
+    });
+    await prisma.sale.updateMany({
+      where: {
+        organizationId: shop.org,
+        id: {
+          in: [loose.id, ...charged.map((c) => c.saleId as string)],
+        },
+      },
+      data: { confirmedAt: lastMonth },
+    });
+
+    // Validaciones de la ficha.
+    const base = { branchId: ids.branch, baseSalary: '1500.00' };
+    await post('employees', {
+      ...base,
+      name: 'X',
+      commissionRate: '100.5',
+    }).expect(400);
+    await post('employees', {
+      ...base,
+      name: 'X',
+      professionalId: randomUUID(),
+    }).expect(404);
+    await post('employees', {
+      ...base,
+      name: 'X',
+      userId: randomUUID(),
+    }).expect(404);
+    const lucia = (
+      await post('employees', {
+        ...base,
+        name: 'Lucía Estilista',
+        commissionRate: '15',
+        professionalId: stylist,
+      }).expect(201)
+    ).body;
+    expect(lucia).toMatchObject({
+      commissionRate: '15',
+      professionalId: stylist,
+    });
+    await post('employees', {
+      ...base,
+      name: 'Otra',
+      professionalId: stylist,
+    }).expect(409); // ya está vinculado
+    const seller = (
+      await post('employees', {
+        ...base,
+        name: 'Vendedor',
+        commissionRate: '10',
+        userId: owner.userId,
+      }).expect(201)
+    ).body;
+    await post('employees', {
+      ...base,
+      name: 'Otro vendedor',
+      userId: owner.userId,
+    }).expect(409);
+    await patch(`employees/${seller.id}`, { professionalId: stylist }).expect(
+      409,
+    );
+
+    // 100 de la cita buena = 15 de comisión; la anulada no cuenta.
+    const luciaRow = await row(lucia.id as string);
+    expect(luciaRow).toMatchObject({
+      commissionBase: '100',
+      commission: '15',
+      net: '1515',
+    });
+    // El vendedor: 10 % de su venta suelta (200); las citas no se le repiten.
+    expect(await row(seller.id as string)).toMatchObject({
+      commissionBase: '200',
+      commission: '20',
+      net: '1520',
+    });
+
+    // Al pagar, la comisión queda congelada en la boleta y en el gasto.
+    const payslip = (
+      await post('payroll/pay', {
+        employeeId: lucia.id,
+        month: previous,
+      }).expect(201)
+    ).body;
+    expect(payslip).toMatchObject({
+      commission: '15',
+      commissionBase: '100',
+      net: '1515',
+    });
+    const expense = await prisma.expense.findFirstOrThrow({
+      where: {
+        organizationId: shop.org,
+        description: `Sueldo ${previous} · Lucía Estilista`,
+      },
+    });
+    expect(expense.amount.toString()).toBe('1515');
+    // Una venta posterior al pago no cambia lo congelado.
+    await prisma.appointment.updateMany({
+      where: { organizationId: shop.org, professionalId: stylist },
+      data: { paidAmount: '9999' },
+    });
+    expect(await row(lucia.id as string)).toMatchObject({
+      commission: '15',
+      net: '1515',
+    });
+
+    // Sin comisión configurada no se calcula nada.
+    await patch(`employees/${seller.id}`, { commissionRate: '0' }).expect(200);
+    expect(await row(seller.id as string)).toMatchObject({
+      commissionBase: '0',
+      commission: '0',
+    });
+  });
+
+  it('mide tardanzas y horas extra contra el turno de cada día, y paga la hora extra con su multiplicador', async () => {
+    const dayOf = (weekday: number) =>
+      Array.from({ length: 28 }, (_, i) => day(i + 1)).find(
+        (d) => weekdayOf(d) === weekday,
+      )!;
+    const base = {
+      branchId: ids.branch,
+      name: 'Turnos',
+      baseSalary: '3000.00',
+    };
+    // Datos inválidos.
+    await post('employees', {
+      ...base,
+      shifts: { '1': { start: '17:00', end: '08:00' } },
+    }).expect(400);
+    await post('employees', {
+      ...base,
+      shifts: { '7': { start: '08:00' } },
+    }).expect(400);
+    await post('employees', { ...base, shifts: {} }).expect(400);
+    await post('employees', { ...base, overtimeMultiplier: '11' }).expect(400);
+    await post('employees', { ...base, dailyHours: '0' }).expect(400);
+
+    const worker = (
+      await post('employees', {
+        ...base,
+        lateToleranceMin: 10,
+        overtimeMultiplier: '1.5',
+        dailyHours: '8',
+        shifts: {
+          '1': { start: '08:00', end: '17:00' },
+          '6': { start: '09:00', end: '13:00' },
+        },
+      }).expect(201)
+    ).body;
+    expect(worker.shifts).toEqual({
+      '1': { start: '08:00', end: '17:00' },
+      '6': { start: '09:00', end: '13:00' },
+    });
+    // Lunes: llegó 30 min tarde y salió 1 h después. Sábado: dentro de la tolerancia.
+    // Miércoles descansa: lo trabajado es todo extra.
+    const monday = (
+      await mark(worker.id, dayOf(1), 'PRESENT', {
+        checkIn: '08:30',
+        checkOut: '18:00',
+      }).expect(201)
+    ).body;
+    expect(monday).toMatchObject({ lateMinutes: 30, overtimeMinutes: 60 });
+    expect(
+      (
+        await mark(worker.id, dayOf(6), 'PRESENT', {
+          checkIn: '09:05',
+          checkOut: '13:05',
+        }).expect(201)
+      ).body,
+    ).toMatchObject({ lateMinutes: 0, overtimeMinutes: 0 });
+    expect(
+      (
+        await mark(worker.id, dayOf(3), 'PRESENT', {
+          checkIn: '10:00',
+          checkOut: '12:00',
+        }).expect(201)
+      ).body,
+    ).toMatchObject({ lateMinutes: 0, overtimeMinutes: 120 });
+
+    // 3 horas extra × (3000 / 30 / 8 = 12.50 por hora) × 1.5 = 56.25.
+    const figures = await row(worker.id as string);
+    expect(figures).toMatchObject({
+      lateDays: 1,
+      lateMinutes: 30,
+      overtimeMinutes: 180,
+      overtime: '56.25',
+      net: '3056.25',
+    });
+
+    // Sin multiplicador las horas extra se anotan, pero no se pagan.
+    await patch(`employees/${worker.id}`, { overtimeMultiplier: '0' }).expect(
+      200,
+    );
+    expect(await row(worker.id as string)).toMatchObject({
+      overtimeMinutes: 180,
+      overtime: '0',
+      net: '3000',
+    });
+    await patch(`employees/${worker.id}`, { overtimeMultiplier: '1.5' }).expect(
+      200,
+    );
+
+    // Quitar los turnos deja la ficha sin horario.
+    const legacy = (
+      await post('employees', {
+        ...base,
+        name: 'Entrada única',
+        shiftStart: '08:00',
+        overtimeMultiplier: '2',
+      }).expect(201)
+    ).body;
+    expect(
+      (
+        await mark(legacy.id, dayOf(1), 'PRESENT', {
+          checkIn: '08:30',
+          checkOut: '21:00',
+        }).expect(201)
+      ).body,
+    ).toMatchObject({ lateMinutes: 30, overtimeMinutes: 0 }); // sin salida de turno no hay extra
+    await patch(`employees/${worker.id}`, { shifts: null }).expect(200);
+    expect((await row(worker.id as string)).overtimeMinutes).toBe(180); // lo ya anotado no cambia
+
+    // Al pagar, las horas extra quedan congeladas.
+    await patch(`employees/${worker.id}`, {
+      shifts: {
+        '1': { start: '08:00', end: '17:00' },
+      },
+    }).expect(200);
+    const payslip = (
+      await post('payroll/pay', {
+        employeeId: worker.id,
+        month: previous,
+      }).expect(201)
+    ).body;
+    expect(payslip).toMatchObject({
+      overtimeMinutes: 180,
+      overtime: '56.25',
+      net: '3056.25',
+    });
+    await patch(`employees/${worker.id}`, { overtimeMultiplier: '3' }).expect(
+      200,
+    );
+    expect(await row(worker.id as string)).toMatchObject({
+      overtime: '56.25',
+      net: '3056.25',
+    });
   });
 
   it('exige sesión y no mezcla datos de otra tienda', async () => {

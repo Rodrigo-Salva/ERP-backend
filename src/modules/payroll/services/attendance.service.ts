@@ -8,6 +8,12 @@ import { Actor, DomainService } from '../../../common/domain/domain.service';
 import { dayKey, localClock, zonedTime } from '../../../common/domain/time';
 import { Prisma } from '../../../generated/prisma/client';
 import { ClockInput, DayQuery, MarkInput } from '../dto/payroll.input';
+import {
+  lateMinutes,
+  overtimeMinutes,
+  weekdayOf,
+  type ShiftPlan,
+} from '../domain/shifts';
 
 /** Asistencia diaria: marcar entrada y salida, o anotar una falta (justificada o no). */
 @Injectable()
@@ -29,19 +35,31 @@ export class AttendanceService {
     return found;
   }
 
-  /** Minutos de retraso: solo cuenta si pasa la tolerancia del turno; sin turno, nunca hay tardanza. */
-  private late(
-    employee: { shiftStart: string | null; lateToleranceMin: number },
+  /** Tardanza y horas extra de un día, medidas contra el turno que le tocaba ese día de la semana. */
+  private measure(
+    employee: ShiftPlan,
+    day: string,
     checkIn: Date | null,
+    checkOut: Date | null,
     timeZone: string,
   ) {
-    if (!employee.shiftStart || !checkIn) return 0;
-    const [h, m] = employee.shiftStart.split(':').map(Number) as [
-      number,
-      number,
-    ];
-    const delay = localClock(checkIn, timeZone).minutes - (h * 60 + m);
-    return delay > employee.lateToleranceMin ? delay : 0;
+    // Una salida después de medianoche cuenta como minutos de más sobre el mismo día.
+    const minutes = (date: Date | null) => {
+      if (!date) return null;
+      const clock = localClock(date, timeZone);
+      return clock.minutes + (clock.day > day ? 1440 : 0);
+    };
+    const weekday = weekdayOf(day);
+    const inMinutes = minutes(checkIn);
+    return {
+      lateMinutes: lateMinutes(employee, weekday, inMinutes),
+      overtimeMinutes: overtimeMinutes(
+        employee,
+        weekday,
+        inMinutes,
+        minutes(checkOut),
+      ),
+    };
   }
 
   /** Un mes ya pagado no se toca: sus cifras quedaron congeladas. */
@@ -128,7 +146,7 @@ export class AttendanceService {
             day,
             status: 'PRESENT',
             checkIn: now,
-            lateMinutes: this.late(employee, now, employee.branch.timeZone),
+            ...this.measure(employee, day, now, null, employee.branch.timeZone),
           },
         });
         await this.domain.audit(tx, actor, 'attendance.check-in', created.id);
@@ -157,9 +175,19 @@ export class AttendanceService {
         if (!record?.checkIn)
           throw new ConflictException('Hoy no marcó su entrada');
         if (record.checkOut) throw new ConflictException('Ya marcó su salida');
+        const out = new Date();
         const updated = await tx.attendance.update({
           where: { id: record.id },
-          data: { checkOut: new Date() },
+          data: {
+            checkOut: out,
+            ...this.measure(
+              employee,
+              day,
+              record.checkIn,
+              out,
+              employee.branch.timeZone,
+            ),
+          },
         });
         await this.domain.audit(tx, actor, 'attendance.check-out', record.id);
         return updated;
@@ -184,13 +212,14 @@ export class AttendanceService {
         const checkIn = body.checkIn
           ? zonedTime(zone, body.day, body.checkIn)
           : null;
+        const checkOut = body.checkOut
+          ? zonedTime(zone, body.day, body.checkOut)
+          : null;
         const data = {
           status: body.status,
           checkIn,
-          lateMinutes: this.late(employee, checkIn, zone),
-          checkOut: body.checkOut
-            ? zonedTime(zone, body.day, body.checkOut)
-            : null,
+          checkOut,
+          ...this.measure(employee, body.day, checkIn, checkOut, zone),
           note: body.note ?? null,
         };
         const result = await tx.attendance.upsert({
