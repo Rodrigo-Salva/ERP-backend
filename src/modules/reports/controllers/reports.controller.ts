@@ -107,6 +107,15 @@ export class ReportsController {
     return this.insights.insights(actor(req, org), q.days, q.branchId);
   }
 
+  @Get('abc')
+  abc(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Query(new InputPipe(insightsSchema)) q: z.infer<typeof insightsSchema>,
+  ) {
+    return this.insights.abc(actor(req, org), q.days, q.branchId);
+  }
+
   @Get('profitability')
   profitabilityReport(
     @Req() req: AuthenticatedRequest,
