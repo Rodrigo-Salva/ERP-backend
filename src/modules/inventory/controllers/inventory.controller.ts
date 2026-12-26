@@ -26,6 +26,8 @@ import {
   countSchema,
   TransferInput,
   transferSchema,
+  receiveSchema,
+  type ReceiveInput,
   ExpiringQuery,
   expiringSchema,
   ExpiryInput,
@@ -165,14 +167,16 @@ export class InventoryController {
     return this.service.transition(actor(req, org), id, 'send', key);
   }
   @Post('transfers/:id/receive')
+  @InputDocs(receiveSchema)
   @ApiHeader({ name: 'Idempotency-Key', required: true })
   receive(
     @Req() req: AuthenticatedRequest,
     @Param('organizationId', ParseUUIDPipe) org: string,
     @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(receiveSchema)) body: ReceiveInput,
     @Headers('idempotency-key') key?: string,
   ) {
-    return this.service.transition(actor(req, org), id, 'receive', key);
+    return this.service.transition(actor(req, org), id, 'receive', key, body);
   }
   @Post('transfers/:id/cancel')
   @ApiHeader({ name: 'Idempotency-Key', required: true })

@@ -13,6 +13,7 @@ import {
   AdjustmentInput,
   TransferInput,
   TransferLine,
+  ReceiveInput,
 } from '../dto/inventory.input';
 
 @Injectable()
@@ -433,6 +434,7 @@ export class InventoryService {
     id: string,
     action: 'send' | 'receive' | 'cancel',
     key?: string,
+    receipt?: ReceiveInput,
   ) {
     const existing = await this.domain.db.inventoryTransfer.findFirst({
       where: { id, organizationId: actor.organizationId },
@@ -455,7 +457,7 @@ export class InventoryService {
       actor,
       'manage',
       `transfer.${action}:${id}`,
-      { id },
+      { id, receipt: receipt ?? null },
       async (tx, member) => {
         const transfer = await tx.inventoryTransfer.findUniqueOrThrow({
           where: { id },
@@ -475,8 +477,61 @@ export class InventoryService {
             !['DRAFT', 'IN_TRANSIT'].includes(transfer.status))
         )
           throw new ConflictException('Transición no permitida');
+        // Lo recibido por línea; sin indicaciones se recibe todo lo enviado.
+        const received = new Map(
+          (receipt?.lines ?? []).map((l) => [l.variantId, l.received]),
+        );
+        if (action === 'receive') {
+          const sent = new Map(lines.map((l) => [l.variantId, l.quantity]));
+          for (const [variantId, got] of received) {
+            const max = sent.get(variantId);
+            if (max === undefined)
+              throw new BadRequestException(
+                'La transferencia no incluye uno de los artículos indicados',
+              );
+            if (new Prisma.Decimal(got).gt(max))
+              throw new BadRequestException(
+                'No se puede recibir más de lo que se envió',
+              );
+          }
+        }
         for (const line of lines) {
-          if (action === 'send') {
+          if (action === 'receive') {
+            const sentQty = new Prisma.Decimal(line.quantity);
+            const got = new Prisma.Decimal(
+              received.get(line.variantId) ?? line.quantity,
+            );
+            const missing = sentQty.minus(got);
+            line.received = got.toString();
+            line.missing = missing.toString();
+            if (got.gt(0))
+              await this.move(
+                tx,
+                actor,
+                member,
+                transfer.targetWarehouseId,
+                line.variantId,
+                got,
+                'TRANSFER_IN',
+                id,
+                transfer.reason,
+                new Prisma.Decimal(line.unitCost!),
+              );
+            // El faltante vuelve al almacén de origen; si de verdad se perdió, se ajusta allí.
+            if (missing.gt(0))
+              await this.move(
+                tx,
+                actor,
+                member,
+                transfer.sourceWarehouseId,
+                line.variantId,
+                missing,
+                'TRANSFER_CANCEL',
+                id,
+                `Faltante en transferencia: ${transfer.reason}`.slice(0, 300),
+                new Prisma.Decimal(line.unitCost!),
+              );
+          } else if (action === 'send') {
             await this.domain.variant(tx, actor.organizationId, line.variantId);
             const moved = await this.move(
               tx,
@@ -490,17 +545,15 @@ export class InventoryService {
               transfer.reason,
             );
             line.unitCost = moved.unitCost.toString();
-          } else if (action === 'receive' || transfer.status === 'IN_TRANSIT') {
+          } else if (transfer.status === 'IN_TRANSIT') {
             await this.move(
               tx,
               actor,
               member,
-              action === 'receive'
-                ? transfer.targetWarehouseId
-                : transfer.sourceWarehouseId,
+              transfer.sourceWarehouseId,
               line.variantId,
               new Prisma.Decimal(line.quantity),
-              action === 'receive' ? 'TRANSFER_IN' : 'TRANSFER_CANCEL',
+              'TRANSFER_CANCEL',
               id,
               transfer.reason,
               new Prisma.Decimal(line.unitCost!),

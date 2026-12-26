@@ -20,6 +20,24 @@ export const transferSchema = z
       .max(100),
   })
   .strict();
+/** Recepción: si no se indican líneas se recibe todo lo enviado. */
+export const receiveSchema = z
+  .object({
+    lines: z
+      .array(
+        z
+          .object({
+            variantId: uuid,
+            /** Unidades que llegaron (0 si no llegó nada); no puede pasar de lo enviado. */
+            received: z.string().regex(/^(0|[1-9]\d{0,11})(\.\d{1,3})?$/),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
+  })
+  .strict();
+export type ReceiveInput = z.infer<typeof receiveSchema>;
 const counted = z.string().regex(/^(0|[1-9]\d{0,11})(\.\d{1,3})?$/);
 export const countSchema = z
   .object({
@@ -75,4 +93,7 @@ export interface TransferLine {
   variantId: string;
   quantity: string;
   unitCost?: string;
+  /** Solo tras recibir: lo que llegó y lo que faltó (vuelve al almacén de origen). */
+  received?: string;
+  missing?: string;
 }
