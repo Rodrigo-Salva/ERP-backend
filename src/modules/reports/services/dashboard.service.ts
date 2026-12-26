@@ -6,6 +6,7 @@ import {
   dayKey,
   dayRange,
 } from '../../../common/domain/time';
+import { monthStartKey, netSold } from '../../../common/domain/sales-totals';
 import { Prisma } from '../../../generated/prisma/client';
 import { OperationsSummaryService } from './operations-summary.service';
 import { ReportSupportService } from './report-support.service';
@@ -48,9 +49,42 @@ export class DashboardService {
         this.lowStockAlerts(actor, scope.where),
         this.operations.summarize(scope, period, zone),
       ]);
+    // Metas: lo vendido hoy y en el mes contra lo que se fijó en Configuración.
+    const today = dayKey(new Date(), zone);
+    const org = await this.domain.db.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+      select: { dailyGoal: true, monthlyGoal: true },
+    });
+    const branches = scope.where.branchId.in;
+    const [soldToday, soldMonth] = await Promise.all([
+      netSold(
+        this.domain.db,
+        actor.organizationId,
+        zone,
+        today,
+        today,
+        branches,
+      ),
+      org.monthlyGoal
+        ? netSold(
+            this.domain.db,
+            actor.organizationId,
+            zone,
+            monthStartKey(today),
+            today,
+            branches,
+          )
+        : Promise.resolve(new Prisma.Decimal(0)),
+    ]);
     return {
       period,
       timeZone: zone,
+      goals: {
+        daily: org.dailyGoal ? { goal: org.dailyGoal, sold: soldToday } : null,
+        monthly: org.monthlyGoal
+          ? { goal: org.monthlyGoal, sold: soldMonth }
+          : null,
+      },
       sales: summary,
       trend,
       openCashSessions: open,

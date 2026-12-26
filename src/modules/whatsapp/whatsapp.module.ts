@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DomainModule } from '../../common/domain/domain.module';
+import { GoalAlertsService } from './services/goal-alerts.service';
+import { DailySummaryService } from './services/daily-summary.service';
 import { SensitiveAlertsService } from './services/sensitive-alerts.service';
 import { WhatsappNotifierService } from './services/whatsapp-notifier.service';
 import { WhatsappClient } from './services/whatsapp.client';
@@ -15,6 +17,8 @@ import { WhatsappController } from './controllers/whatsapp.controller';
     WhatsappClient,
     WhatsappNotifierService,
     SensitiveAlertsService,
+    DailySummaryService,
+    GoalAlertsService,
     WhatsappInboundService,
   ],
   exports: [WhatsappNotifierService],

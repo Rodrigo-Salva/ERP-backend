@@ -27,7 +27,8 @@ type Kind =
   | 'BIRTHDAY'
   | 'SUPPLIER_ORDER'
   | 'AUTO_REPLY'
-  | 'APPOINTMENT';
+  | 'APPOINTMENT'
+  | 'QUOTE';
 
 interface Target {
   organizationId: string;
@@ -584,6 +585,70 @@ export class WhatsappNotifierService {
       else failed += 1;
     }
     return { sent, failed };
+  }
+
+  /**
+   * Envía una cotización al WhatsApp del cliente (acción explícita del personal). Exige que el
+   * cliente tenga teléfono y haya aceptado los avisos.
+   */
+  async quoteToCustomer(actor: Actor, quoteId: string) {
+    await this.domain.authorize(this.domain.db, actor, 'sell');
+    if (!this.client.configured)
+      throw new ConflictException(
+        'El servicio de WhatsApp no está configurado',
+      );
+    if ((await this.client.status())?.state !== 'connected')
+      throw new ConflictException('WhatsApp no está conectado');
+    const scope = await this.domain.scope(actor);
+    const quote = await this.domain.db.quote.findFirst({
+      where: { ...scope.where, id: quoteId },
+    });
+    if (!quote) throw new NotFoundException('Cotización no encontrada');
+    if (quote.acceptedAt)
+      throw new ConflictException('La cotización ya fue aceptada');
+    if (quote.validUntil.getTime() < Date.now())
+      throw new ConflictException('La cotización ya venció');
+    const customer = quote.customerId
+      ? await this.domain.db.customer.findFirst({
+          where: { id: quote.customerId, organizationId: actor.organizationId },
+          select: { id: true, name: true, phone: true, whatsappOptIn: true },
+        })
+      : null;
+    if (!customer)
+      throw new ConflictException('La cotización no tiene cliente');
+    if (!customer.phone)
+      throw new ConflictException('El cliente no tiene teléfono registrado');
+    if (!customer.whatsappOptIn)
+      throw new ConflictException('El cliente no aceptó avisos por WhatsApp');
+    const org = await this.domain.db.organization.findUniqueOrThrow({
+      where: { id: actor.organizationId },
+      select: {
+        name: true,
+        currency: true,
+        moneyPrecision: true,
+        timeZone: true,
+      },
+    });
+    const lines = (
+      quote.lines as Array<{ name?: string; quantity?: string; total?: string }>
+    )
+      .map(
+        (l) =>
+          `• ${l.quantity ?? ''} × ${l.name ?? 'Artículo'}: ${org.currency} ${Number(l.total ?? 0).toFixed(org.moneyPrecision)}`,
+      )
+      .join('\n');
+    const ok = await this.deliver({
+      organizationId: actor.organizationId,
+      customerId: customer.id,
+      phone: customer.phone,
+      kind: 'QUOTE',
+      // Reenviarla es una decisión consciente: la referencia lleva la hora.
+      reference: `quote:${quote.id}:${Date.now()}`,
+      text: `Hola ${firstName(customer.name)}, te enviamos la cotización ${quote.folio} de ${org.name}:\n${lines}\nTotal: ${org.currency} ${quote.total.toFixed(org.moneyPrecision)}. Válida hasta el ${dayKey(quote.validUntil, org.timeZone).split('-').reverse().join('/')}. ¿La confirmamos?`,
+    });
+    if (!ok)
+      throw new ConflictException('No se pudo enviar el mensaje al cliente');
+    return { sent: true };
   }
 
   /** Envía el pedido de compra al WhatsApp del proveedor (acción explícita del personal). */

@@ -7,11 +7,19 @@ import { createServer, IncomingMessage, Server } from 'node:http';
 import { AddressInfo } from 'node:net';
 import { resolve } from 'node:path';
 import request from 'supertest';
-import { addDaysToKey, dayKey, zonedTime } from '../../src/common/domain/time';
+import {
+  addDaysToKey,
+  dayBounds,
+  dayKey,
+  zonedTime,
+} from '../../src/common/domain/time';
 import { Environment } from '../../src/config/environment';
 import { configureApp } from '../../src/configure-app';
 import { PrismaService } from '../../src/database/prisma.service';
 import { AuthService } from '../../src/modules/auth/services/auth.service';
+import { GoalAlertsService } from '../../src/modules/whatsapp/services/goal-alerts.service';
+import { DailySummaryService } from '../../src/modules/whatsapp/services/daily-summary.service';
+import { PayablesAlertsService } from '../../src/modules/purchases/services/payables-alerts.service';
 import { SensitiveAlertsService } from '../../src/modules/whatsapp/services/sensitive-alerts.service';
 import { cleanupTestData } from '../support/cleanup';
 
@@ -545,6 +553,229 @@ describe('Avisos por WhatsApp', () => {
     const count = whatsapp.received.length;
     await sensitive.scan(); // no repite
     expect(whatsapp.received).toHaveLength(count);
+  });
+
+  it('avisa al dueño de los pagos a proveedores vencidos o por vencer, una vez al día', async () => {
+    await patch('settings', {
+      whatsappOwnerAlerts: true,
+      whatsappOwnerPhone: '988 777 666',
+    }).expect(200);
+    const alerts = app.get(PayablesAlertsService);
+    const today = dayKey(new Date(), 'America/Lima');
+    const afternoon = zonedTime('America/Lima', today, '15:00');
+    const morning = zonedTime('America/Lima', today, '06:00');
+    const sent = () =>
+      whatsapp.received.filter((m) => m.reference === `payables:${today}`);
+    expect(await alerts.scan(afternoon)).toBe(0); // nada que avisar
+    const supplier = (
+      await post('suppliers', { name: 'Lácteos del Sur' }).expect(201)
+    ).body as { id: string };
+    const actor = await prisma.user.findFirstOrThrow({
+      where: { id: userIds[0] },
+    });
+    const branchId = (
+      await prisma.warehouse.findFirstOrThrow({ where: { id: warehouse } })
+    ).branchId;
+    const order = await prisma.purchaseOrder.create({
+      data: {
+        organizationId: org,
+        branchId,
+        warehouseId: warehouse,
+        supplierId: supplier.id,
+        actorId: actor.id,
+        status: 'RECEIVED',
+      },
+    });
+    const debt = (credit: number, dueOn: string) =>
+      prisma.goodsReceipt.create({
+        data: {
+          organizationId: org,
+          branchId,
+          purchaseOrderId: order.id,
+          actorId: actor.id,
+          lines: [],
+          credit,
+          dueOn: new Date(dueOn),
+        },
+      });
+    await debt(80, addDaysToKey(today, 20)); // lejos: no avisa
+    expect(await alerts.scan(afternoon)).toBe(0);
+    await debt(50, addDaysToKey(today, -2)); // vencida
+    expect(await alerts.scan(morning)).toBe(0); // antes de las 8: espera
+    expect(await alerts.scan(afternoon)).toBe(1);
+    const [alert] = sent();
+    expect(alert!.to).toBe('988 777 666');
+    expect(alert!.text).toContain('Vencido');
+    expect(alert!.text).toContain('50.00');
+    expect(alert!.text).toContain('Lácteos del Sur');
+    expect(alert!.text).not.toContain('Vence en los próximos');
+    await alerts.scan(afternoon); // el mismo día no se repite
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('manda al dueño el resumen del día al cerrar, una sola vez y solo si hubo movimiento', async () => {
+    await patch('settings', {
+      whatsappOwnerAlerts: true,
+      whatsappOwnerPhone: '988 777 666',
+    }).expect(200);
+    const summary = app.get(DailySummaryService);
+    const today = dayKey(new Date(), 'America/Lima');
+    const evening = zonedTime('America/Lima', today, '21:00');
+    const afternoon = zonedTime('America/Lima', today, '15:00');
+    const bounds = dayBounds('America/Lima', today, today);
+    const sales = await prisma.sale.aggregate({
+      where: {
+        organizationId: org,
+        status: { in: ['CONFIRMED', 'PARTIAL_RETURN', 'RETURNED'] },
+        confirmedAt: { gte: new Date(bounds.from!), lte: new Date(bounds.to!) },
+      },
+      _count: true,
+      _sum: { total: true },
+    });
+    expect(sales._count).toBeGreaterThan(0); // las pruebas anteriores vendieron hoy
+    const sent = () =>
+      whatsapp.received.filter((m) => m.reference === `daily:${today}`);
+    expect(await summary.scan(afternoon)).toBe(0); // antes de las 20:00 espera
+    expect(await summary.scan(evening)).toBe(1);
+    const [message] = sent();
+    expect(message!.to).toBe('988 777 666');
+    expect(message!.text).toContain('Resumen del día');
+    expect(message!.text).toContain(`Ventas: ${sales._count} por`);
+    expect(message!.text).toContain(sales._sum.total!.toFixed(2));
+    expect(message!.text).toContain('Neto:');
+    await summary.scan(evening); // el mismo día no se repite
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('avisa al dueño si un proveedor sube el precio de un artículo un 10 % o más', async () => {
+    await patch('settings', {
+      whatsappOwnerAlerts: true,
+      whatsappOwnerPhone: '988 777 666',
+    }).expect(200);
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const supplier = (
+      await post('suppliers', { name: 'Molinos Andinos' }).expect(201)
+    ).body as { id: string };
+    const buy = async (unitCost: string) => {
+      const order = (
+        await post('purchase-orders', {
+          supplierId: supplier.id,
+          warehouseId: warehouse,
+          lines: [{ variantId: variant.id, quantity: '10', unitCost }],
+        }).expect(201)
+      ).body as { id: string; lines: Array<{ id: string }> };
+      await post(`purchase-orders/${order.id}/send`).expect(201);
+      return (
+        await post(`purchase-orders/${order.id}/receipts`, {
+          lines: [{ lineId: order.lines[0]!.id, quantity: '10', unitCost }],
+        }).expect(201)
+      ).body as { id: string };
+    };
+    const alerts = () =>
+      whatsapp.received.filter((m) => m.reference.startsWith('cost:'));
+    const before = alerts().length;
+
+    await buy('2.00');
+    await buy('2.10'); // +5 %: no avisa
+    expect(alerts()).toHaveLength(before);
+    const rise = await buy('2.40'); // +14,3 % sobre 2.10
+    const [alert] = alerts().slice(before);
+    expect(alert!.reference).toContain(rise.id);
+    expect(alert!.to).toBe('988 777 666');
+    expect(alert!.text).toContain('Molinos Andinos');
+    expect(alert!.text).toContain('2.10');
+    expect(alert!.text).toContain('2.40');
+    expect(alert!.text).toContain('14.3');
+  });
+
+  it('avisa al dueño cuando se llega a la meta del día y a la del mes, una vez por período', async () => {
+    await patch('settings', {
+      whatsappOwnerAlerts: true,
+      whatsappOwnerPhone: '988 777 666',
+      dailyGoal: '1000000.00',
+      monthlyGoal: '1000000.00',
+    }).expect(200);
+    const goals = app.get(GoalAlertsService);
+    const today = dayKey(new Date(), 'America/Lima');
+    const month = today.slice(0, 7);
+    const sent = () =>
+      whatsapp.received.filter((m) => m.reference.startsWith('goal:'));
+    const before = sent().length;
+    expect(await goals.scan()).toBe(0); // meta lejos: no avisa
+    const panel = (await get('dashboard').expect(200)).body as {
+      goals: { daily: Body; monthly: Body };
+    };
+    expect(panel.goals.daily).toMatchObject({ goal: '1000000' });
+    expect(Number(panel.goals.daily.sold)).toBeGreaterThan(0); // las pruebas anteriores vendieron hoy
+    expect(Number(panel.goals.monthly.sold)).toBeGreaterThanOrEqual(
+      Number(panel.goals.daily.sold),
+    );
+
+    await patch('settings', { dailyGoal: '1.00', monthlyGoal: '1.00' }).expect(
+      200,
+    );
+    expect(await goals.scan()).toBe(2);
+    const fresh = sent().slice(before);
+    expect(fresh.map((m) => m.reference).sort()).toEqual([
+      `goal:day:${today}`,
+      `goal:month:${month}`,
+    ]);
+    expect(fresh[0]!.to).toBe('988 777 666');
+    expect(fresh.map((m) => m.text).join(' ')).toContain(
+      'Meta del día lograda',
+    );
+    expect(fresh.map((m) => m.text).join(' ')).toContain(
+      'Meta del mes lograda',
+    );
+    await goals.scan(); // el mismo período no se repite
+    expect(sent().slice(before)).toHaveLength(2);
+
+    // Sin meta, el panel no la muestra.
+    await patch('settings', { dailyGoal: null, monthlyGoal: null }).expect(200);
+    const clean = (await get('dashboard').expect(200)).body as {
+      goals: { daily: unknown; monthly: unknown };
+    };
+    expect(clean.goals).toEqual({ daily: null, monthly: null });
+    await patch('settings', { monthlyGoal: '0' }).expect(400);
+  });
+
+  it('envía la cotización al cliente solo si tiene teléfono y aceptó los avisos', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const quote = async (customerId?: string, validDays = 7) =>
+      (
+        await post('quotes', {
+          warehouseId: warehouse,
+          customerId,
+          validDays,
+          lines: [{ variantId: variant.id, quantity: '3' }],
+        }).expect(201)
+      ).body as Body;
+    const send = (id: unknown) => post(`quotes/${String(id)}/whatsapp`, {});
+    const open = await customer({ name: 'Rosa Cotiza', whatsappOptIn: true });
+    const closed = await customer({ name: 'Nadie Acepta' });
+    const noPhone = await customer({
+      name: 'Sin Teléfono',
+      phone: undefined,
+      whatsappOptIn: true,
+    });
+    await send((await quote()).id).expect(409); // sin cliente
+    await send((await quote(closed.id as string)).id).expect(409); // no aceptó
+    await send((await quote(noPhone.id as string)).id).expect(409); // sin teléfono
+    await send(randomUUID()).expect(404);
+    const before = whatsapp.received.length;
+    const good = await quote(open.id as string);
+    await send(good.id).expect(200);
+    const message = whatsapp.received
+      .slice(before)
+      .find((m) => m.reference.startsWith(`quote:${String(good.id)}`))!;
+    expect(message.text).toContain(good.folio as string);
+    expect(message.text).toContain('3 × Pan');
+    expect(message.text).toContain('30.00');
+    expect(message.to).toBe('999 111 222');
   });
 
   it('responde consultas de clientes que escriben por WhatsApp, sin repetirse', async () => {

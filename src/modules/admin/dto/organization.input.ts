@@ -25,6 +25,16 @@ export const settingsSchema = organizationSchema
     discountLimit: rate.optional(),
     /** % de lo que compra el cliente que le queda como saldo; 0 = apagado. */
     loyaltyRate: rate.optional(),
+    /** Niveles de fidelización: al gastar `minSpent` el cliente gana `rate` % en vez de la tasa base. */
+    loyaltyTiers: z
+      .array(z.object({ name: label, minSpent: amount, rate }).strict())
+      .max(5)
+      .refine(
+        (tiers) =>
+          new Set(tiers.map((t) => Number(t.minSpent))).size === tiers.length,
+        'Dos niveles no pueden pedir el mismo gasto',
+      )
+      .optional(),
     /** Meta de ventas por día; null la quita. */
     /** Enlace del catálogo público (minúsculas, números y guiones); null lo apaga. */
     catalogSlug: z
@@ -33,6 +43,11 @@ export const settingsSchema = organizationSchema
       .nullable()
       .optional(),
     dailyGoal: amount
+      .refine((value) => Number(value) > 0)
+      .nullable()
+      .optional(),
+    /** Meta de ventas del mes; null la quita. */
+    monthlyGoal: amount
       .refine((value) => Number(value) > 0)
       .nullable()
       .optional(),
