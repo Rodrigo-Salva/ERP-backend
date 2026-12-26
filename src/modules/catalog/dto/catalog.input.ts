@@ -59,6 +59,12 @@ export const createProductSchema = z
     cost: z.string().regex(MONEY_PATTERN),
     price: z.string().regex(MONEY_PATTERN),
     lowStockThreshold: z.string().regex(QUANTITY_PATTERN).optional(),
+    /** Impuesto propio en %; null usa la tasa de la organización. */
+    taxRate: z
+      .string()
+      .regex(/^(0|[1-9]\d?)(\.\d{1,4})?$|^100(\.0{1,4})?$/)
+      .nullable()
+      .optional(),
   })
   .strict();
 export const updateProductSchema = createProductSchema.partial();

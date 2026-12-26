@@ -38,6 +38,13 @@ export class ProductResponseDto extends CategoryResponseDto {
   cost?: string;
   @ApiProperty({ type: String, example: '5.000' })
   lowStockThreshold!: string;
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '10.0000',
+    description: 'Impuesto propio en %; null usa la tasa de la organización.',
+  })
+  taxRate!: string | null;
   @ApiProperty({ type: String, format: 'date-time' })
   createdAt!: Date;
   @ApiProperty({ type: String, format: 'date-time' })

@@ -125,6 +125,7 @@ export class ImportService {
               unitId: unit.id,
               categoryId,
               lowStockThreshold: row.lowStockThreshold,
+              taxRate: row.taxRate,
             },
           });
           const variant = await tx.productVariant.create({

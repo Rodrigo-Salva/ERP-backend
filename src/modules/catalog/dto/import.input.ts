@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { uuid } from '../../../common/domain/input';
+import { rate, uuid } from '../../../common/domain/input';
 import { MONEY_PATTERN, QUANTITY_PATTERN } from './catalog.input';
 
 /** Máximo por archivo: cabe en el límite de la petición y en una sola transacción. */
@@ -28,6 +28,8 @@ export const importRowSchema = z
     price: money,
     lowStockThreshold: quantity.default('0'),
     initialStock: quantity.default('0'),
+    /** Impuesto propio en %; sin valor usa el general de la tienda. */
+    taxRate: rate.optional(),
   })
   .strict();
 

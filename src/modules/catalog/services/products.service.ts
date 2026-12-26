@@ -56,6 +56,7 @@ export class ProductsService {
       price: variant.price.toFixed(4),
       ...(includeCost ? { cost: variant.cost.toFixed(4) } : {}),
       lowStockThreshold: product.lowStockThreshold.toFixed(3),
+      taxRate: product.taxRate ? product.taxRate.toFixed(4) : null,
       imageUpdatedAt: product.imageUpdatedAt,
       archivedAt: product.archivedAt,
       createdAt: product.createdAt,
@@ -150,6 +151,7 @@ export class ProductsService {
           unitId: dto.unitId,
           categoryId: dto.categoryId,
           lowStockThreshold: threshold,
+          taxRate: dto.taxRate ?? null,
         },
       });
       await tx.productVariant.create({
@@ -211,6 +213,7 @@ export class ProductsService {
           description: dto.description,
           categoryId,
           lowStockThreshold: threshold,
+          taxRate: dto.taxRate,
         },
       });
       if (
