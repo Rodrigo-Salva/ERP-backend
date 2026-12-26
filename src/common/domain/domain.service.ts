@@ -2,9 +2,12 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { verify } from 'argon2';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { Prisma, Membership } from '../../generated/prisma/client';
@@ -139,6 +142,40 @@ export class DomainService {
       },
     };
   }
+  /**
+   * Un encargado aprueba con su PIN lo que el cajero no puede hacer solo. Devuelve quién
+   * aprobó. Los intentos fallidos quedan auditados (sin el PIN) y tras 5 en 15 minutos se
+   * bloquea al usuario un rato.
+   */
+  async approve(actor: Actor, pin: string): Promise<string> {
+    const since = new Date(Date.now() - 15 * 60_000);
+    const failed = await this.db.auditEvent.count({
+      where: {
+        organizationId: actor.organizationId,
+        actorId: actor.userId,
+        action: 'approval.denied',
+        createdAt: { gte: since },
+      },
+    });
+    if (failed >= 5)
+      throw new HttpException(
+        'Demasiados intentos con un PIN incorrecto. Espera unos minutos.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    const approvers = await this.db.membership.findMany({
+      where: {
+        organizationId: actor.organizationId,
+        revokedAt: null,
+        role: { in: ['OWNER', 'ADMIN', 'MANAGER'] },
+        approvalPinHash: { not: null },
+      },
+      select: { userId: true, approvalPinHash: true },
+    });
+    for (const approver of approvers)
+      if (await verify(approver.approvalPinHash!, pin)) return approver.userId;
+    await this.audit(this.db, actor, 'approval.denied', actor.userId);
+    throw new ForbiddenException('PIN de encargado incorrecto');
+  }
   async run<T>(
     actor: Actor,
     mode: AccessMode,
@@ -148,6 +185,9 @@ export class DomainService {
     options: {
       branchId?: string;
       permission?: string;
+      /** Si falta el permiso, un encargado puede aprobar con su PIN (`approvalPin`). */
+      approvable?: boolean;
+      approvalPin?: string;
       key?: string;
       idempotent?: boolean;
       /** Solo para cargas masivas; el resto usa transacciones cortas. */
@@ -161,9 +201,25 @@ export class DomainService {
       throw new BadRequestException(
         'Envía Idempotency-Key de 8 a 100 caracteres',
       );
+    // El PIN nunca entra en la huella de idempotencia: un PIN corto se adivinaría desde ella.
+    const plain =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : null;
     const fingerprint = createHash('sha256')
-      .update(canonical(body))
+      .update(
+        canonical(
+          plain && 'approvalPin' in plain
+            ? Object.fromEntries(
+                Object.entries(plain).filter(([k]) => k !== 'approvalPin'),
+              )
+            : body,
+        ),
+      )
       .digest('hex');
+    const approverId = options.approvalPin
+      ? await this.approve(actor, options.approvalPin)
+      : null;
     for (let attempt = 0; attempt < 4; attempt++) {
       try {
         return await this.db.$transaction(
@@ -173,8 +229,21 @@ export class DomainService {
               actor,
               mode,
               options.branchId,
-              options.permission,
+              options.approvable ? undefined : options.permission,
             );
+            if (options.approvable && options.permission) {
+              if (approverId)
+                await this.audit(tx, actor, 'approval.granted', actor.userId, {
+                  permission: options.permission,
+                  operation,
+                  approverId,
+                });
+              else if (!this.allowed(member, options.permission))
+                throw new ForbiddenException({
+                  code: 'APPROVAL_REQUIRED',
+                  message: 'Esto lo debe autorizar un encargado con su PIN',
+                });
+            }
             if (options.idempotent) {
               const previous = await tx.idempotencyRecord.findUnique({
                 where: {
@@ -384,7 +453,11 @@ export class DomainService {
   ) {
     const org = await tx.organization.findUniqueOrThrow({
       where: { id: organizationId },
-      select: { loyaltyRate: true, moneyPrecision: true },
+      select: {
+        loyaltyRate: true,
+        loyaltyTiers: true,
+        moneyPrecision: true,
+      },
     });
     const [sold, returned, used] = await Promise.all([
       tx.sale.aggregate({
@@ -408,13 +481,41 @@ export class DomainService {
     const spent = new Prisma.Decimal(sold._sum.total ?? 0).minus(
       returned._sum.total ?? 0,
     );
+    // Niveles: el más alto cuyo gasto mínimo ya se alcanzó paga su propia tasa.
+    const tiers = (
+      (org.loyaltyTiers as Array<{
+        name: string;
+        minSpent: string;
+        rate: string;
+      }>) ?? []
+    )
+      .map((t) => ({
+        name: t.name,
+        minSpent: new Prisma.Decimal(t.minSpent),
+        rate: new Prisma.Decimal(t.rate),
+      }))
+      .sort((a, b) => a.minSpent.comparedTo(b.minSpent));
+    const reached = tiers.filter((t) => spent.gte(t.minSpent)).at(-1) ?? null;
+    const next = tiers.find((t) => spent.lt(t.minSpent)) ?? null;
+    const rate = reached ? reached.rate : org.loyaltyRate;
     const earned = spent
-      .mul(org.loyaltyRate)
+      .mul(rate)
       .div(100)
       .toDecimalPlaces(org.moneyPrecision, Prisma.Decimal.ROUND_DOWN);
     const redeemed = new Prisma.Decimal(used._sum.amount ?? 0);
     return {
-      rate: org.loyaltyRate,
+      rate,
+      tier: reached
+        ? { name: reached.name, rate: reached.rate, minSpent: reached.minSpent }
+        : null,
+      nextTier: next
+        ? {
+            name: next.name,
+            rate: next.rate,
+            minSpent: next.minSpent,
+            missing: next.minSpent.minus(spent),
+          }
+        : null,
       earned,
       redeemed,
       balance: Prisma.Decimal.max(earned.minus(redeemed), 0),

@@ -18,6 +18,7 @@ import { PayrollModule } from './modules/payroll/payroll.module';
 import { CashModule } from './modules/cash/cash.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { ApprovalsModule } from './modules/approvals/approvals.module';
 import { PublicCatalogModule } from './modules/public-catalog/public-catalog.module';
 import { WhatsappModule } from './modules/whatsapp/whatsapp.module';
 import { ReportsModule } from './modules/reports/reports.module';
@@ -45,6 +46,7 @@ import { ReportsModule } from './modules/reports/reports.module';
     CashModule,
     CustomersModule,
     AdminModule,
+    ApprovalsModule,
     ReportsModule,
     PublicCatalogModule,
     WhatsappModule,
