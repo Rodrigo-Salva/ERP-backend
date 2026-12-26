@@ -15,6 +15,7 @@ import {
   SupplierInput,
   SupplierPatch,
 } from '../dto/purchases.input';
+import { PurchaseCostsService } from './purchase-costs.service';
 import { SupplierAccountService } from './supplier-account.service';
 @Injectable()
 export class PurchasesService {
@@ -22,6 +23,7 @@ export class PurchasesService {
     private readonly domain: DomainService,
     private readonly inventory: InventoryService,
     private readonly accounts: SupplierAccountService,
+    private readonly costs: PurchaseCostsService,
   ) {}
   async suppliers(actor: Actor, query: PageInput) {
     await this.domain.authorize(this.domain.db, actor, 'manage');
@@ -310,7 +312,7 @@ export class PurchasesService {
   }
   async receive(actor: Actor, id: string, body: ReceiptInput, key?: string) {
     const original = await this.get(actor, id);
-    return this.domain.run(
+    const receipt = await this.domain.run(
       actor,
       'manage',
       `purchase.receive:${id}`,
@@ -424,6 +426,24 @@ export class PurchasesService {
       },
       { branchId: original.branchId, idempotent: true, key },
     );
+    // Aviso al dueño si algún proveedor subió el precio; sale una sola vez por recepción.
+    await this.costs.alertRises(
+      actor.organizationId,
+      original.supplierId,
+      receipt.id,
+      body.lines.flatMap((input) => {
+        const line = original.lines.find((l) => l.id === input.lineId);
+        return line
+          ? [
+              {
+                variantId: line.variantId,
+                unitCost: new Prisma.Decimal(input.unitCost).div(line.factor),
+              },
+            ]
+          : [];
+      }),
+    );
+    return receipt;
   }
   async receipts(actor: Actor, id: string) {
     await this.get(actor, id);

@@ -160,12 +160,12 @@ export class SupplierAccountService {
   }
 
   /** Lo mismo sin permisos: para quien ya los validó (el panel de inicio). */
-  async payablesOf(organizationId: string) {
+  async payablesOf(organizationId: string, now = new Date()) {
     const { timeZone } = await this.domain.db.organization.findUniqueOrThrow({
       where: { id: organizationId },
       select: { timeZone: true },
     });
-    const today = dayKey(new Date(), timeZone);
+    const today = dayKey(now, timeZone);
     const suppliers = await this.domain.db.supplier.findMany({
       where: { organizationId },
       select: { id: true, name: true, phone: true, paymentTermDays: true },
