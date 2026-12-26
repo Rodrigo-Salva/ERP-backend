@@ -21,6 +21,8 @@ export const customerSchema = z
     wholesale: z.boolean().optional(),
     /** Grupo de clientes; sus beneficios se suman a los propios. */
     groupId: uuid.nullable().optional(),
+    /** Lista de precios propia; gana sobre la de su grupo. */
+    priceListId: uuid.nullable().optional(),
     /** El cliente aceptó recibir avisos por WhatsApp en su teléfono. */
     whatsappOptIn: z.boolean().optional(),
     /** Fecha de nacimiento, para el saludo de cumpleaños. */
@@ -33,6 +35,8 @@ export const customerPaymentSchema = z
 export const voidPaymentSchema = z
   .object({ cashSessionId: uuid, reason })
   .strict();
+export const anonymizeSchema = z.object({ reason }).strict();
+export type AnonymizeInput = z.infer<typeof anonymizeSchema>;
 export type VoidPaymentInput = z.infer<typeof voidPaymentSchema>;
 export type CustomerPaymentInput = z.infer<typeof customerPaymentSchema>;
 export const customerPatch = customerSchema
@@ -69,6 +73,7 @@ export const customerGroupSchema = z
     name: label,
     discountRate: rate.default('0'),
     wholesale: z.boolean().default(false),
+    priceListId: uuid.nullable().optional(),
   })
   .strict();
 export const customerGroupPatch = customerGroupSchema
@@ -77,3 +82,25 @@ export const customerGroupPatch = customerGroupSchema
   .refine((v) => Object.keys(v).length > 0);
 export type CustomerGroupInput = z.infer<typeof customerGroupSchema>;
 export type CustomerGroupPatch = z.infer<typeof customerGroupPatch>;
+
+/** Une la ficha duplicada (la de la ruta) dentro de la ficha que se queda (`intoId`). */
+export const mergeCustomerSchema = z.object({ intoId: uuid }).strict();
+export type MergeCustomerInput = z.infer<typeof mergeCustomerSchema>;
+
+export const priceListSchema = z.object({ name: label }).strict();
+export const priceListPatch = priceListSchema
+  .partial()
+  .extend({ archived: z.boolean().optional() })
+  .refine((v) => Object.keys(v).length > 0);
+/** Precios de la lista por artículo; `null` quita el artículo de la lista. */
+export const priceListItemsSchema = z
+  .object({
+    items: z
+      .array(z.object({ variantId: uuid, price: amount.nullable() }).strict())
+      .min(1)
+      .max(200),
+  })
+  .strict();
+export type PriceListInput = z.infer<typeof priceListSchema>;
+export type PriceListPatch = z.infer<typeof priceListPatch>;
+export type PriceListItemsInput = z.infer<typeof priceListItemsSchema>;

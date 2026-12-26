@@ -485,7 +485,8 @@ export class CustomersService {
           (data.creditLimit !== undefined ||
             data.discountRate !== undefined ||
             data.wholesale !== undefined ||
-            data.groupId !== undefined) &&
+            data.groupId !== undefined ||
+            data.priceListId !== undefined) &&
           member.role === 'CASHIER'
         )
           throw new ForbiddenException(
@@ -502,6 +503,17 @@ export class CustomersService {
           }))
         )
           throw new NotFoundException('Grupo no encontrado');
+        if (
+          data.priceListId &&
+          !(await tx.priceList.findFirst({
+            where: {
+              id: data.priceListId,
+              organizationId: actor.organizationId,
+              archivedAt: null,
+            },
+          }))
+        )
+          throw new NotFoundException('Lista de precios no encontrada');
         if (
           id &&
           archived &&

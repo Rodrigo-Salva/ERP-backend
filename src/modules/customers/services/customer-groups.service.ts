@@ -33,6 +33,17 @@ export class CustomerGroupsService {
       body,
       async (tx) => {
         const { archived, ...data } = body as CustomerGroupPatch;
+        if (
+          data.priceListId &&
+          !(await tx.priceList.findFirst({
+            where: {
+              id: data.priceListId,
+              organizationId: actor.organizationId,
+              archivedAt: null,
+            },
+          }))
+        )
+          throw new NotFoundException('Lista de precios no encontrada');
         if (id) {
           if (
             !(await tx.customerGroup.findFirst({

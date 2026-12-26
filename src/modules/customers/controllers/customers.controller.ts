@@ -20,6 +20,7 @@ import {
 import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { CustomersService } from '../services/customers.service';
+import { CustomerPrivacyService } from '../services/customer-privacy.service';
 import { PaymentPlansService } from '../services/payment-plans.service';
 import { PlanInput, planSchema } from '../dto/payment-plan.input';
 import {
@@ -28,6 +29,10 @@ import {
   customerImportSchema,
   customerSchema,
   CustomerPaymentInput,
+  anonymizeSchema,
+  mergeCustomerSchema,
+  AnonymizeInput,
+  MergeCustomerInput,
   voidPaymentSchema,
   VoidPaymentInput,
   CustomerImportInput,
@@ -42,6 +47,7 @@ export class CustomersController {
   constructor(
     private readonly customers: CustomersService,
     private readonly plans: PaymentPlansService,
+    private readonly privacy: CustomerPrivacyService,
   ) {}
   @Get()
   list(
@@ -83,6 +89,40 @@ export class CustomersController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.customers.profile(actor(req, org), id);
+  }
+
+  /** Entrega todos los datos que se guardan de la persona (derecho de acceso). */
+  @Get(':id/data-export')
+  dataExport(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.privacy.export(actor(req, org), id);
+  }
+
+  /** Borra los datos de identidad del cliente y conserva su historial sin nombre. */
+  @Post(':id/anonymize')
+  @InputDocs(anonymizeSchema)
+  anonymize(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(anonymizeSchema)) body: AnonymizeInput,
+  ) {
+    return this.privacy.anonymize(actor(req, org), id, body.reason);
+  }
+
+  /** Une este cliente duplicado con otro: todo su historial pasa al que se queda. */
+  @Post(':id/merge')
+  @InputDocs(mergeCustomerSchema)
+  merge(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body(new InputPipe(mergeCustomerSchema)) body: MergeCustomerInput,
+  ) {
+    return this.privacy.merge(actor(req, org), id, body.intoId);
   }
 
   @Get(':id/payment-plan')
