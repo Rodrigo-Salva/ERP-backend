@@ -35,7 +35,7 @@ export class SalesReportService {
     const { base, own, member } = await this.scopeOf(actor, q);
     const where = { ...base, confirmedAt: { not: null, ...dates(q) }, ...own };
     const returnsWhere = { ...base, createdAt: dates(q), ...own };
-    const [sales, returns, top, methods] = await Promise.all([
+    const [sales, returns, top, methods, rates] = await Promise.all([
       this.domain.db.sale.aggregate({
         where,
         _count: true,
@@ -45,6 +45,7 @@ export class SalesReportService {
           tax: true,
           total: true,
           credit: true,
+          tip: true,
         },
       }),
       this.domain.db.saleReturn.aggregate({
@@ -64,6 +65,11 @@ export class SalesReportService {
         _sum: { amount: true },
         orderBy: { _sum: { amount: 'desc' } },
         take: 8,
+      }),
+      this.domain.db.saleLine.groupBy({
+        by: ['taxRate'],
+        where: { sale: where },
+        _sum: { tax: true, total: true },
       }),
     ]);
     const total = dec(sales._sum.total);
@@ -106,9 +112,18 @@ export class SalesReportService {
       gross: dec(sales._sum.gross),
       discount: dec(sales._sum.discount),
       credit: dec(sales._sum.credit),
+      tips: dec(sales._sum.tip),
       salesTotal: total,
       returnsTotal: refund,
       netTax: tax,
+      /** Impuesto cobrado por tasa, antes de descontar devoluciones. */
+      taxByRate: rates
+        .map((r) => ({
+          rate: r.taxRate,
+          tax: dec(r._sum.tax),
+          total: dec(r._sum.total),
+        }))
+        .sort((a, b) => b.rate.comparedTo(a.rate)),
       netTotal: total.minus(refund),
       netSalesExcludingTax: netExcludingTax,
       averageTicket: sales._count
