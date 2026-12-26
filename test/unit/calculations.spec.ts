@@ -10,7 +10,10 @@ import { csv } from '../../src/modules/reports/exports/csv';
 const D = (value: string | number) => new Prisma.Decimal(value);
 const show = (totals: ReturnType<typeof lineTotals>) =>
   Object.fromEntries(
-    Object.entries(totals).map(([key, value]) => [key, value.toString()]),
+    Object.entries(totals)
+      // El descuento de monto fijo se prueba aparte (total-discount.spec.ts).
+      .filter(([key]) => key !== 'extraDiscount')
+      .map(([key, value]) => [key, value.toString()]),
   );
 
 describe('Cálculo de líneas de venta', () => {
