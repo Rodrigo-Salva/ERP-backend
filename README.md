@@ -404,23 +404,37 @@ La raíz solo conserva lo que las herramientas exigen encontrar ahí (`package.j
 
 No forman parte de la primera versión (FR-01 a FR-43) ni bloquean su uso. Se documentan aquí para retomarlas cuando haya una necesidad real.
 
-### 1. Recepción parcial de transferencias
+### 1. Recepción parcial de transferencias — hecho
 
-- **Hoy:** `POST /inventory/transfers/:id/receive` recibe siempre todas las líneas completas. El stock sale del origen al enviar, queda en tránsito y entra al destino al recibir.
-- **Qué falta:** recibir menos cantidad que la enviada, registrar la diferencia (faltante o daño) y decidir qué pasa con ella (devolverla al origen, darla de baja o dejarla pendiente). Hoy, si llega menos mercadería, solo se puede cancelar la transferencia en tránsito, y eso reintegra todo al origen.
-- **Cómo abordarlo:** que `receive` acepte la cantidad recibida por línea; añadir el estado `PARTIAL` y las cantidades recibidas en `InventoryTransfer.lines`; generar un movimiento compensatorio por la diferencia, con permiso explícito y auditoría. Definir primero la política de diferencias (la spec la deja como decisión pendiente) y probar con más de una sucursal.
+- `POST /inventory/transfers/:id/receive` acepta `{ lines: [{ variantId, received }] }`; sin cuerpo se recibe todo, como antes. Lo recibido entra al destino y **el faltante vuelve al almacén de origen** (movimiento `TRANSFER_CANCEL`, motivo «Faltante en transferencia…»). Cada línea guarda `received` y `missing`.
+- **Límites:** no hay estado `PARTIAL` (queda `RECEIVED` con faltantes visibles en las líneas), no se distingue faltante de daño y no hay cola de diferencias pendientes: si la mercadería se perdió de verdad, se da de baja con un ajuste en el origen.
 
-### 2. Impuesto distinto por producto
+### 2. Impuesto distinto por producto — hecho
 
-- **Hoy:** cada organización tiene una sola tasa (`taxRate`) y un solo modo (`taxIncluded`), que se aplica a todas las líneas de una venta.
-- **Qué falta:** productos con tasa propia, exentos o con varias tasas (por ejemplo, alimentos básicos exentos y el resto gravado).
-- **Cómo abordarlo:** añadir la tasa (o una referencia a una tabla de tasas configurables) a la variante o al producto; copiar la tasa aplicada a `SaleLine` como parte del histórico (la línea ya guarda `tax`, pero hoy la tasa vive en `Sale.taxRate`); calcular cada línea con su tasa y desglosar el impuesto por tasa en el recibo y en los reportes (`netTax`). Los ejemplos de `test/unit/calculations.spec.ts` deben ampliarse antes de programarlo, y la regla de redondeo (por línea o por documento) debe validarse con la normativa del país.
+- `Product.taxRate` (opcional): vacío usa `Organization.taxRate`; `0` es exento. Cada `SaleLine` guarda `taxRate` con el que se calculó (migraciones `20270112…` y `20270113…`; las ventas antiguas se rellenan con la tasa de su venta).
+- Recibo (pantalla e imprimible), cobro y `reports/sales` (`taxByRate`) desglosan el impuesto por tasa; la importación CSV acepta la columna `impuesto`.
+- **Límites:** `taxByRate` es lo cobrado antes de devoluciones; la regla de redondeo (por línea) debe validarse con la normativa del país.
 
-### 3. Descuento sobre el total de la venta
+### 3. Descuento sobre el total de la venta — hecho
 
-- **Hoy:** el descuento es un porcentaje por línea (`discountRate`), se aplica antes del impuesto y, por encima de `discountLimit`, exige el permiso `sales.discount`.
-- **Qué falta:** un descuento global (porcentaje o monto) sobre toda la venta, por ejemplo «10 % al total» o «redondear a favor del cliente».
-- **Cómo abordarlo:** añadir el descuento a la venta y repartirlo proporcionalmente entre las líneas antes de calcular el impuesto, para que cada línea conserve su histórico y las devoluciones parciales sigan sumando exactamente lo cobrado (`returnPart`). Aplicar el mismo límite y permiso que a los descuentos por línea, y reflejarlo en el recibo y en `reports/sales`.
+- Porcentaje: el punto de venta pone el mismo % en cada línea.
+- Monto fijo: `totalDiscount` en `POST /sales` se reparte entre las líneas en proporción a lo que valen ya descontadas (`allocateDiscount`, cuadra al centavo y nunca deja una línea en negativo), se guarda en `SaleLine.extraDiscount` (incluido en `discount`) y se aplica antes del impuesto. Equivale a un % para el límite `discountLimit` y el permiso `sales.discount`. Las devoluciones reintegran lo cobrado porque usan `discount` por línea.
+- **Límites:** las cotizaciones no admiten descuento fijo y no hay un campo para «redondear a favor del cliente» automáticamente.
+
+### 4. Metas, privacidad, unir clientes, niveles, listas de precios, propinas, PIN, ABC, promociones y tarjetas de regalo — hecho
+
+- **Metas:** `Organization.monthlyGoal` (migración `20270117…`); `GoalAlertsService` (cada 10 min, solo avisa una vez por día/mes) y `goals` en el dashboard; `common/domain/sales-totals.ts` calcula lo vendido neto.
+- **Datos personales:** `GET customers/:id/data-export` y `POST customers/:id/anonymize` (`CustomerPrivacyService`, `Customer.anonymizedAt`, migración `20270116…`). La auditoría guarda solo el motivo.
+- **Costo de proveedor:** `PurchaseCostsService.alertRises` avisa al dueño si un artículo sube ≥ 10 % respecto de la compra anterior del mismo proveedor.
+- **Unir clientes:** `POST customers/:id/merge { intoId }`. Migración `20270118…` reemplaza el disparador de inmutabilidad de `CustomerPayment` por uno que solo permite cambiar `customerId`.
+- **Niveles:** `Organization.loyaltyTiers` (JSON `[{name,minSpent,rate}]`, máx. 5, migración `20270119…`); `customerRewards` devuelve `tier` y `nextTier`.
+- **Propinas:** `Sale.tip` (migración `20270120…`), campo `tip` al confirmar; el cobro debe cubrir total + propina, nunca se fía y `reports/sales` devuelve `tips`.
+- **Listas de precios:** tablas `PriceList` y `PriceListItem`, `priceListId` en cliente y grupo (migración `20270121…`); rutas `price-lists` (`GET`, `POST`, `PATCH :id`, `GET/PATCH :id/items`, esta última con `price: null` para quitar un artículo).
+- **PIN del encargado:** `Membership.approvalPinHash` y `Sale.approvedById` (migración `20270122…`); `DomainService.approve` verifica contra OWNER/ADMIN/MANAGER (Argon2), audita `approval.granted/denied` y bloquea tras 5 fallos en 15 min; `run` acepta `approvable`/`approvalPin`; el error `APPROVAL_REQUIRED` le dice al cliente que pida el PIN. Rutas `approval-pin` (módulo `approvals`).
+- **ABC:** `GET reports/abc?days=` (`ProductInsightsService.abc`, clasificación pura en `common/domain/abc.ts`).
+- **Promociones:** tablas `Promotion` y `PromotionItem` (migración `20270123…`); `sales/domain/promotions.ts` evalúa vigencia y ahorro; `PromotionsService` y rutas `promotions`; `priceLines`/`confirmIn` aplican la mejor promoción por línea.
+- **Tarjetas de regalo:** `GiftCard` y `GiftCardMovement` inmutable (migración `20270124…`); rutas `gift-cards` (`GET`, `POST`, `GET by-code/:code`); al confirmar, el campo `giftCard {code, amount}` descuenta con bloqueo de fila y crea un pago con el método interno `GIFT`; emitirla en efectivo registra un movimiento de caja `GIFT_CARD`.
+- **Límites:** ver el README de la raíz.
 
 ### Otras ideas descartadas por ahora
 

@@ -100,7 +100,7 @@ export class LayawaysService {
       },
     });
     if (!method) throw new NotFoundException('Método de pago no encontrado');
-    if (['REWARDS', 'DEPOSIT'].includes(method.code))
+    if (['REWARDS', 'DEPOSIT', 'GIFT'].includes(method.code))
       throw new BadRequestException('Ese método no sirve para adelantos');
     // Comprueba que la caja esté abierta, también para pagos que no son efectivo.
     await this.cash.session(tx, actor, cashSessionId);

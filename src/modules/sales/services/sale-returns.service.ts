@@ -222,6 +222,8 @@ export class SaleReturnsService {
       {
         branchId: sale.branchId,
         permission: 'sales.return',
+        approvable: true,
+        approvalPin: body.approvalPin,
         idempotent: true,
         key,
       },
@@ -275,6 +277,8 @@ export class SaleReturnsService {
         branchId: sale.branchId,
         // Descartar un borrador no tiene efectos; anular una venta confirmada sí.
         permission: sale.status === 'DRAFT' ? undefined : 'sales.cancel',
+        approvable: true,
+        approvalPin: body.approvalPin,
         idempotent: true,
         key,
       },

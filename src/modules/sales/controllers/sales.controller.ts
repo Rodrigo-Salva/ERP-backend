@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
@@ -28,6 +29,7 @@ import { requestActor as actor } from '../../../common/domain/domain.service';
 import { AuthenticatedRequest } from '../../../common/auth/authenticated-request';
 import { SaleReturnsService } from '../services/sale-returns.service';
 import { SalesService } from '../services/sales.service';
+import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { QuotesService } from '../services/quotes.service';
 import {
   saleSchema,
@@ -49,6 +51,7 @@ export class SalesController {
     private readonly sales: SalesService,
     private readonly saleReturns: SaleReturnsService,
     private readonly quotes: QuotesService,
+    private readonly whatsapp: WhatsappNotifierService,
   ) {}
   @Get('quotes')
   quoteList(
@@ -57,6 +60,16 @@ export class SalesController {
     @Query(new InputPipe(pageSchema)) q: PageInput,
   ) {
     return this.quotes.list(actor(req, org), q);
+  }
+  /** Manda la cotización al WhatsApp del cliente. */
+  @Post('quotes/:id/whatsapp')
+  @HttpCode(200)
+  quoteToCustomer(
+    @Req() req: AuthenticatedRequest,
+    @Param('organizationId', ParseUUIDPipe) org: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.whatsapp.quoteToCustomer(actor(req, org), id);
   }
   @Post('quotes')
   @InputDocs(quoteSchema)

@@ -715,6 +715,30 @@ describe('Operación completa: compras, inventario, ventas y caja', () => {
       key(),
     ).expect(201);
     expect(await balance()).toBe('5');
+    // Recepción parcial: llegan 3 de 4; el faltante vuelve al origen.
+    const partial = await transfer('4');
+    await post(
+      `inventory/transfers/${partial}/send`,
+      {},
+      manager,
+      key(),
+    ).expect(201);
+    expect(await balance()).toBe('1');
+    const receive = (lines: Body[]) =>
+      post(`inventory/transfers/${partial}/receive`, { lines }, manager, key());
+    await receive([{ variantId: variant, received: '5' }]).expect(400); // más de lo enviado
+    await receive([{ variantId: randomUUID(), received: '1' }]).expect(400); // artículo ajeno
+    expect(await balance(targetWarehouse)).toBe('3');
+    await receive([{ variantId: variant, received: '3' }]).expect(201);
+    expect(await balance(targetWarehouse)).toBe('6');
+    expect(await balance()).toBe('2'); // 1 + 1 faltante devuelto
+    const saved = await prisma.inventoryTransfer.findUniqueOrThrow({
+      where: { id: partial },
+    });
+    expect(saved.status).toBe('RECEIVED');
+    expect(saved.lines).toMatchObject([
+      { quantity: '4', received: '3', missing: '1' },
+    ]);
     const total = await prisma.inventoryBalance.aggregate({
       where: { variantId: variant },
       _sum: { quantity: true },

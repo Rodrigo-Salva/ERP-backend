@@ -18,10 +18,20 @@ import { DeliveryEventsService } from '../../deliveries/services/delivery-events
 import { WhatsappNotifierService } from '../../whatsapp/services/whatsapp-notifier.service';
 import { CashService } from '../../cash/services/cash.service';
 import { comboDiscounts } from '../domain/combos';
-import { lineTotals } from '../domain/calculations';
+import { localClock } from '../../../common/domain/time';
+import { bestPromotionSaving } from '../domain/promotions';
+import {
+  allocateDiscount,
+  lineTotals,
+  promoSavings,
+  round,
+  taxRateOf,
+} from '../domain/calculations';
 import { ConfirmInput, SaleInput } from '../dto/sales.input';
 import { CouponsService } from './coupons.service';
 import { CombosService } from './combos.service';
+import { PromotionsService } from './promotions.service';
+import { GiftCardsService } from './gift-cards.service';
 import { includeSale, SaleDocumentsService } from './sale-documents.service';
 const escapeHtml = (text: unknown) =>
   toText(text).replace(
@@ -40,12 +50,15 @@ const unitPrice = (
   },
   quantity: Prisma.Decimal,
   wholesale = false,
+  /** Precio de la lista del cliente para este artículo; gana sobre los demás. */
+  listPrice?: Prisma.Decimal,
 ) =>
-  variant.wholesalePrice &&
+  listPrice ??
+  (variant.wholesalePrice &&
   (wholesale ||
     (variant.wholesaleMinQty && quantity.gte(variant.wholesaleMinQty)))
     ? variant.wholesalePrice
-    : variant.price;
+    : variant.price);
 const promoOf = (variant: {
   promoQty: Prisma.Decimal | null;
   promoPrice: Prisma.Decimal | null;
@@ -72,6 +85,8 @@ export class SalesService {
     private readonly cash: CashService,
     private readonly documents: SaleDocumentsService,
     private readonly combos: CombosService,
+    private readonly promotions: PromotionsService,
+    private readonly giftCards: GiftCardsService,
     private readonly whatsapp: WhatsappNotifierService,
     private readonly coupons: CouponsService,
     private readonly deliveryEvents: DeliveryEventsService,
@@ -80,9 +95,18 @@ export class SalesService {
     member: Membership,
     discount: Prisma.Decimal,
     limit: Prisma.Decimal,
+    /** Un encargado ya lo aprobó con su PIN. */
+    approved = false,
   ) {
-    if (discount.gt(limit) && !this.domain.allowed(member, 'sales.discount'))
-      throw new ForbiddenException('Descuento no autorizado');
+    if (
+      discount.gt(limit) &&
+      !approved &&
+      !this.domain.allowed(member, 'sales.discount')
+    )
+      throw new ForbiddenException({
+        code: 'APPROVAL_REQUIRED',
+        message: 'Descuento no autorizado: lo debe aprobar un encargado',
+      });
   }
   private async checkCredit(
     tx: Prisma.TransactionClient,
@@ -115,6 +139,7 @@ export class SalesService {
     organizationId: string,
     customerId?: string | null,
     couponPercent?: Prisma.Decimal,
+    variantIds: string[] = [],
   ) {
     const customer = customerId
       ? await tx.customer.findFirst({
@@ -122,11 +147,34 @@ export class SalesService {
           select: {
             discountRate: true,
             wholesale: true,
-            group: { select: { discountRate: true, wholesale: true } },
+            priceListId: true,
+            group: {
+              select: {
+                discountRate: true,
+                wholesale: true,
+                priceListId: true,
+              },
+            },
           },
         })
       : null;
+    // La lista propia del cliente gana sobre la de su grupo; una archivada ya no cuenta.
+    const priceListId = customer?.priceListId ?? customer?.group?.priceListId;
+    const listPrices = new Map<string, Prisma.Decimal>();
+    if (priceListId && variantIds.length) {
+      const items = await tx.priceListItem.findMany({
+        where: {
+          organizationId,
+          priceListId,
+          variantId: { in: variantIds },
+          list: { archivedAt: null },
+        },
+        select: { variantId: true, price: true },
+      });
+      for (const item of items) listPrices.set(item.variantId, item.price);
+    }
     return {
+      listPrices,
       discountRate: Prisma.Decimal.max(
         customer?.discountRate ?? 0,
         customer?.group?.discountRate ?? 0,
@@ -143,12 +191,16 @@ export class SalesService {
     settings: Organization,
     customerId?: string | null,
     couponPercent?: Prisma.Decimal,
+    /** Descuento de monto fijo sobre toda la venta; se reparte entre las líneas. */
+    totalDiscount?: Prisma.Decimal,
+    approved = false,
   ) {
     const benefits = await this.benefits(
       tx,
       actor.organizationId,
       customerId,
       couponPercent,
+      input.map((l) => l.variantId),
     );
     if (
       new Set(input.map((l) => `${l.variantId}:${l.presentationId ?? ''}`))
@@ -156,6 +208,8 @@ export class SalesService {
     )
       throw new BadRequestException('Artículo duplicado');
     const drafts = [];
+    // Impuesto de cada línea: el del producto, o el general si no tiene uno propio.
+    const taxRates: Prisma.Decimal[] = [];
     for (const line of input) {
       const variant = await this.domain.variant(
         tx,
@@ -180,7 +234,13 @@ export class SalesService {
         presentation ? 0 : variant.product.unit.precision,
       );
       const price =
-        presentation?.price ?? unitPrice(variant, quantity, benefits.wholesale);
+        presentation?.price ??
+        unitPrice(
+          variant,
+          quantity,
+          benefits.wholesale,
+          benefits.listPrices.get(variant.id),
+        );
       const discountRate = Prisma.Decimal.max(
         new Prisma.Decimal(line.discountRate),
         benefits.discountRate,
@@ -189,7 +249,9 @@ export class SalesService {
         member,
         discountRate,
         Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+        approved,
       );
+      taxRates.push(taxRateOf(variant.product, settings));
       drafts.push({
         organizationId: actor.organizationId,
         variantId: variant.id,
@@ -208,19 +270,62 @@ export class SalesService {
       await this.combos.active(tx, actor.organizationId),
       settings.moneyPrecision,
     );
-    return drafts.map(({ promo, ...line }, index) => ({
-      ...line,
-      ...lineTotals(
-        line.price,
-        line.quantity,
-        line.discountRate,
-        settings.taxRate,
-        settings.taxIncluded,
-        settings.moneyPrecision,
-        promo,
-        combos[index],
-      ),
-    }));
+    const settled = [...drafts];
+    // Promociones programadas vigentes ahora (hora de la tienda); solo para unidades sueltas.
+    const rules = await this.promotions.active(tx, actor.organizationId);
+    const clock = localClock(new Date(), settings.timeZone);
+    const cuts = settled.map((line) =>
+      line.factor.eq(1)
+        ? bestPromotionSaving(
+            rules,
+            clock,
+            line.variantId,
+            line.price,
+            line.quantity,
+            settings.moneyPrecision,
+          )
+        : new Prisma.Decimal(0),
+    );
+    const priced = (extras?: Prisma.Decimal[]) =>
+      settled.map(({ promo, ...line }, index) => {
+        // La promoción programada reemplaza a la promo propia del artículo si ahorra más.
+        const own = round(
+          promoSavings(line.price, line.quantity, promo),
+          settings.moneyPrecision,
+        );
+        const useCut = cuts[index]!.gt(own);
+        return {
+          ...line,
+          taxRate: taxRates[index]!,
+          ...lineTotals(
+            line.price,
+            line.quantity,
+            line.discountRate,
+            taxRates[index]!,
+            settings.taxIncluded,
+            settings.moneyPrecision,
+            useCut ? null : promo,
+            combos[index]!.plus(useCut ? cuts[index]! : 0),
+            extras?.[index],
+          ),
+        };
+      });
+    const first = priced();
+    if (!totalDiscount?.gt(0)) return first;
+    // El descuento de monto fijo se reparte sobre lo que vale cada línea ya descontada.
+    const nets = first.map((l) => l.gross.minus(l.discount));
+    const sum = nets.reduce((a, b) => a.plus(b), new Prisma.Decimal(0));
+    if (totalDiscount.gt(sum))
+      throw new BadRequestException('El descuento supera el total de la venta');
+    this.checkDiscount(
+      member,
+      totalDiscount.div(sum).mul(100),
+      Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+      approved,
+    );
+    return priced(
+      allocateDiscount(nets, totalDiscount, settings.moneyPrecision),
+    );
   }
   create(actor: Actor, body: SaleInput) {
     return this.domain.run(actor, 'sell', 'sale.create', body, (tx, member) =>
@@ -254,8 +359,22 @@ export class SalesService {
     const settings = await tx.organization.findUniqueOrThrow({
       where: { id: actor.organizationId },
     });
+    if (body.quoteId) {
+      const quote = await tx.quote.findFirst({
+        where: { id: body.quoteId, organizationId: actor.organizationId },
+      });
+      if (!quote) throw new NotFoundException('Cotización no encontrada');
+      if (quote.acceptedAt)
+        throw new ConflictException('La cotización ya fue aceptada');
+      if (quote.validUntil.getTime() < Date.now())
+        throw new ConflictException('La cotización ya venció');
+    }
     const coupon = body.couponCode
       ? await this.coupons.redeemable(tx, actor.organizationId, body.couponCode)
+      : null;
+    // Un encargado puede aprobar con su PIN un descuento que el cajero no puede dar solo.
+    const approvedById = body.approvalPin
+      ? await this.domain.approve(actor, body.approvalPin)
       : null;
     const lines = await this.priceLines(
       tx,
@@ -265,10 +384,16 @@ export class SalesService {
       settings,
       body.customerId,
       coupon?.percent,
+      body.totalDiscount
+        ? this.domain.money(body.totalDiscount, settings.moneyPrecision)
+        : undefined,
+      approvedById !== null,
     );
     const created = await tx.sale.create({
       data: {
+        approvedById,
         couponId: coupon?.id,
+        quoteId: body.quoteId,
         organizationId: actor.organizationId,
         branchId: warehouse.branchId,
         warehouseId: warehouse.id,
@@ -379,6 +504,7 @@ export class SalesService {
       actor.organizationId,
       sale.customerId,
       saleCoupon?.percent,
+      sale.lines.map((l) => l.variantId),
     );
     // Primero se fijan los precios vigentes: los combos dependen de todas las líneas.
     const current: Array<{
@@ -396,6 +522,7 @@ export class SalesService {
         member,
         line.discountRate,
         Prisma.Decimal.max(settings.discountLimit, benefits.discountRate),
+        sale.approvedById !== null,
       );
       const presentation = line.factor.eq(1)
         ? null
@@ -414,7 +541,12 @@ export class SalesService {
         presentation,
         price:
           presentation?.price ??
-          unitPrice(variant, line.quantity, benefits.wholesale),
+          unitPrice(
+            variant,
+            line.quantity,
+            benefits.wholesale,
+            benefits.listPrices.get(variant.id),
+          ),
       });
     }
     const comboCuts = comboDiscounts(
@@ -427,17 +559,37 @@ export class SalesService {
       await this.combos.active(tx, actor.organizationId),
       settings.moneyPrecision,
     );
+    const rules = await this.promotions.active(tx, actor.organizationId);
+    const clock = localClock(new Date(), settings.timeZone);
     for (const [index, line] of sale.lines.entries()) {
       const { variant, presentation, price } = current[index]!;
+      const ownPromo = presentation ? null : promoOf(variant);
+      const cut = line.factor.eq(1)
+        ? bestPromotionSaving(
+            rules,
+            clock,
+            line.variantId,
+            price,
+            line.quantity,
+            settings.moneyPrecision,
+          )
+        : new Prisma.Decimal(0);
+      const useCut = cut.gt(
+        round(
+          promoSavings(price, line.quantity, ownPromo),
+          settings.moneyPrecision,
+        ),
+      );
       const calculated = lineTotals(
         price,
         line.quantity,
         line.discountRate,
-        settings.taxRate,
+        taxRateOf(variant.product, settings),
         settings.taxIncluded,
         settings.moneyPrecision,
-        presentation ? null : promoOf(variant),
-        comboCuts[index],
+        useCut ? null : ownPromo,
+        comboCuts[index]!.plus(useCut ? cut : 0),
+        line.extraDiscount,
       );
       totals.push(calculated);
       // Con la opción encendida, no se vende un artículo que tenga unidades vencidas.
@@ -472,6 +624,7 @@ export class SalesService {
         where: { id: line.id },
         data: {
           ...calculated,
+          taxRate: taxRateOf(variant.product, settings),
           price,
           sku: variant.sku,
           name: lineName(variant, presentation),
@@ -506,9 +659,9 @@ export class SalesService {
       });
       if (!method) throw new NotFoundException('Método de pago no encontrado');
       // Los puntos solo se usan con `rewards`, que revisa el saldo del cliente.
-      if (['REWARDS', 'DEPOSIT'].includes(method.code))
+      if (['REWARDS', 'DEPOSIT', 'GIFT'].includes(method.code))
         throw new BadRequestException(
-          'Los puntos y los adelantos se aplican con su propio campo',
+          'Los puntos, los adelantos y las tarjetas de regalo se aplican con su propio campo',
         );
       const amount = this.domain.money(payment.amount, settings.moneyPrecision);
       tendered = tendered.plus(amount);
@@ -575,6 +728,54 @@ export class SalesService {
         },
       });
       tendered = tendered.plus(redeem);
+    }
+    if (body.giftCard) {
+      const used = this.domain.money(
+        body.giftCard.amount,
+        settings.moneyPrecision,
+      );
+      if (used.lte(0))
+        throw new BadRequestException(
+          'El monto de la tarjeta debe ser mayor que cero',
+        );
+      if (used.gt(sum.total))
+        throw new BadRequestException(
+          'La tarjeta de regalo supera el total de la venta',
+        );
+      await this.giftCards.redeem(
+        tx,
+        actor,
+        id,
+        body.giftCard.code,
+        used,
+        settings.timeZone,
+      );
+      const method = await tx.paymentMethod.upsert({
+        where: {
+          organizationId_code: {
+            organizationId: actor.organizationId,
+            code: 'GIFT',
+          },
+        },
+        create: {
+          organizationId: actor.organizationId,
+          code: 'GIFT',
+          name: 'Tarjeta de regalo',
+          isCash: false,
+        },
+        update: {},
+      });
+      await tx.payment.create({
+        data: {
+          organizationId: actor.organizationId,
+          saleId: id,
+          methodId: method.id,
+          methodName: method.name,
+          isCash: false,
+          amount: used,
+        },
+      });
+      tendered = tendered.plus(used);
     }
     if (body.layawayId) {
       const layaway = await tx.layaway.findFirst({
@@ -643,7 +844,11 @@ export class SalesService {
           layaway.courierId,
         );
     }
-    let change = tendered.minus(sum.total);
+    const tip = this.domain.money(body.tip ?? '0', settings.moneyPrecision);
+    // La propina no se fía: tiene que estar cubierta por lo que paga el cliente ahora.
+    if (tip.gt(0) && tendered.lt(tip))
+      throw new BadRequestException('La propina se paga en el momento');
+    let change = tendered.minus(sum.total).minus(tip);
     let credit = new Prisma.Decimal(0);
     if (body.credit && change.lt(0)) {
       credit = change.negated();
@@ -674,6 +879,7 @@ export class SalesService {
         ...sum,
         change,
         credit,
+        tip,
         status: 'CONFIRMED',
         confirmedAt: new Date(),
         folio: `${settings.receiptPrefix}-${String(counter.value).padStart(8, '0')}`,
@@ -690,6 +896,19 @@ export class SalesService {
       },
       include: includeSale,
     });
+    // La cotización de origen queda aceptada; si otra venta ya la aceptó, esta no se cobra.
+    if (sale.quoteId) {
+      const accepted = await tx.quote.updateMany({
+        where: {
+          id: sale.quoteId,
+          organizationId: actor.organizationId,
+          acceptedAt: null,
+        },
+        data: { acceptedAt: new Date(), saleId: id },
+      });
+      if (!accepted.count)
+        throw new ConflictException('La cotización ya fue aceptada');
+    }
     if (cashTotal.minus(change).gt(0))
       await this.cash.movement(
         tx,
@@ -704,6 +923,7 @@ export class SalesService {
       total: sum.total,
       folio: result.folio,
       ...(credit.gt(0) ? { credit } : {}),
+      ...(tip.gt(0) ? { tip } : {}),
     });
     return this.documents.view(result, this.domain.costs(member));
   }
@@ -746,6 +966,27 @@ export class SalesService {
     const receipt = this.documents.view(sale, false);
     if (!html) return receipt;
     const store = sale.storeSnapshot as Record<string, Prisma.JsonValue>;
-    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Recibo ${escapeHtml(sale.folio)}</title><style>body{font:14px sans-serif;max-width:700px;margin:30px auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}@media print{body{margin:0}}</style></head><body><h1>${escapeHtml(store.name)}</h1><p>${escapeHtml(store.branch)} · ${escapeHtml(store.address)}</p><h2>Recibo ${escapeHtml(sale.folio)}</h2><p>${escapeHtml(sale.confirmedAt.toISOString())} · ${escapeHtml(sale.currency)} · ${escapeHtml(sale.status)}</p><table><tr><th>Artículo</th><th>Cantidad</th><th>Precio</th><th>Total</th></tr>${sale.lines.map((l) => `<tr><td>${escapeHtml(l.sku)} ${escapeHtml(l.name)}</td><td>${l.quantity.toString()}</td><td>${l.price.toFixed(sale.moneyPrecision)}</td><td>${l.total.toFixed(sale.moneyPrecision)}</td></tr>`).join('')}</table><p>Bruto: ${sale.gross.toFixed(sale.moneyPrecision)} · Descuento: ${sale.discount.toFixed(sale.moneyPrecision)} · Impuestos (${sale.taxRate.toString()}% ${sale.taxIncluded ? 'incluidos' : 'agregados'}): ${sale.tax.toFixed(sale.moneyPrecision)}</p><h2>Total: ${sale.total.toFixed(sale.moneyPrecision)} ${escapeHtml(sale.currency)}</h2>${sale.payments.map((p) => `<p>${escapeHtml(p.methodName)}: ${p.amount.toFixed(sale.moneyPrecision)}</p>`).join('')}<p>Cambio: ${sale.change.toFixed(sale.moneyPrecision)}</p>${sale.credit.gt(0) ? `<p>Al fiado: ${sale.credit.toFixed(sale.moneyPrecision)}</p>` : ''}<p>Recibo interno. No es un comprobante fiscal certificado.</p></body></html>`;
+    // Impuesto por tasa: una sola línea si todas coinciden; si no, el desglose.
+    const byRate = new Map<string, Prisma.Decimal>();
+    for (const line of sale.lines) {
+      const rate = line.taxRate.toNumber().toString();
+      byRate.set(
+        rate,
+        (byRate.get(rate) ?? new Prisma.Decimal(0)).plus(line.tax),
+      );
+    }
+    const mode = sale.taxIncluded ? 'incluidos' : 'agregados';
+    const taxHtml =
+      byRate.size > 1
+        ? `Impuestos (varias tasas, ${mode}): ${sale.tax.toFixed(sale.moneyPrecision)} (${[
+            ...byRate,
+          ]
+            .sort(([a], [b]) => Number(b) - Number(a))
+            .map(
+              ([rate, tax]) => `${rate}%: ${tax.toFixed(sale.moneyPrecision)}`,
+            )
+            .join(' · ')})`
+        : `Impuestos (${sale.taxRate.toString()}% ${mode}): ${sale.tax.toFixed(sale.moneyPrecision)}`;
+    return `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>Recibo ${escapeHtml(sale.folio)}</title><style>body{font:14px sans-serif;max-width:700px;margin:30px auto}table{width:100%;border-collapse:collapse}td,th{padding:8px;text-align:left;border-bottom:1px solid #ddd}@media print{body{margin:0}}</style></head><body><h1>${escapeHtml(store.name)}</h1><p>${escapeHtml(store.branch)} · ${escapeHtml(store.address)}</p><h2>Recibo ${escapeHtml(sale.folio)}</h2><p>${escapeHtml(sale.confirmedAt.toISOString())} · ${escapeHtml(sale.currency)} · ${escapeHtml(sale.status)}</p><table><tr><th>Artículo</th><th>Cantidad</th><th>Precio</th><th>Total</th></tr>${sale.lines.map((l) => `<tr><td>${escapeHtml(l.sku)} ${escapeHtml(l.name)}</td><td>${l.quantity.toString()}</td><td>${l.price.toFixed(sale.moneyPrecision)}</td><td>${l.total.toFixed(sale.moneyPrecision)}</td></tr>`).join('')}</table><p>Bruto: ${sale.gross.toFixed(sale.moneyPrecision)} · Descuento: ${sale.discount.toFixed(sale.moneyPrecision)} · ${taxHtml}</p><h2>Total: ${sale.total.toFixed(sale.moneyPrecision)} ${escapeHtml(sale.currency)}</h2>${sale.payments.map((p) => `<p>${escapeHtml(p.methodName)}: ${p.amount.toFixed(sale.moneyPrecision)}</p>`).join('')}${sale.tip.gt(0) ? `<p>Propina: ${sale.tip.toFixed(sale.moneyPrecision)}</p>` : ''}<p>Cambio: ${sale.change.toFixed(sale.moneyPrecision)}</p>${sale.credit.gt(0) ? `<p>Al fiado: ${sale.credit.toFixed(sale.moneyPrecision)}</p>` : ''}<p>Recibo interno. No es un comprobante fiscal certificado.</p></body></html>`;
   }
 }

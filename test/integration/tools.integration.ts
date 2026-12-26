@@ -145,6 +145,7 @@ describe('Importación, ganancia y sugerencia de compra', () => {
           initialStock: '20',
           lowStockThreshold: '5',
           barcode: '7751111111111',
+          taxRate: '0',
         }),
         row('leche', { category: 'abarrotes' }),
       ],
@@ -165,6 +166,16 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     });
     expect(balance.quantity.toString()).toBe('20');
     expect(balance.value.toString()).toBe('120');
+    // El impuesto propio llega al producto; sin valor se usa el general.
+    const taxes = await prisma.product.findMany({
+      where: { organizationId: org },
+      orderBy: { name: 'asc' },
+      select: { name: true, taxRate: true },
+    });
+    expect(taxes.map((p) => p.taxRate?.toString() ?? null).sort()).toEqual([
+      '0',
+      null,
+    ]);
     // Ya existen en la tienda.
     await post('products/import', body).expect(400);
   });
@@ -544,6 +555,51 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     expect(list.items).toHaveLength(2);
   });
 
+  it('marca la cotización como aceptada al cobrar la venta que salió de ella, una sola vez', async () => {
+    const variant = await prisma.productVariant.findFirstOrThrow({
+      where: { organizationId: org, sku: 'PAN' },
+    });
+    const { session, cash } = await till();
+    const lines = [{ variantId: variant.id, quantity: '1' }];
+    const quote = (
+      await post('quotes', { warehouseId: warehouse, lines }).expect(201)
+    ).body as Body;
+    const sale = (quoteId?: string) =>
+      post('sales', {
+        warehouseId: warehouse,
+        cashSessionId: session,
+        quoteId,
+        lines,
+      });
+    await sale(randomUUID()).expect(404); // cotización inexistente
+    const first = (await sale(quote.id as string).expect(201)).body as Body;
+    const second = (await sale(quote.id as string).expect(201)).body as Body;
+    const accepted = async () =>
+      (
+        await prisma.quote.findUniqueOrThrow({
+          where: { id: quote.id as string },
+        })
+      ).acceptedAt;
+    expect(await accepted()).toBeNull(); // un borrador no la acepta
+    const pay = { payments: [{ methodId: cash, amount: '100.00' }] };
+    await post(`sales/${first.id}/confirm`, pay).expect(201);
+    expect(await accepted()).not.toBeNull();
+    expect(
+      (
+        await prisma.quote.findUniqueOrThrow({
+          where: { id: quote.id as string },
+        })
+      ).saleId,
+    ).toBe(first.id);
+    // La otra venta del mismo origen ya no se cobra, y no se crean más con esa cotización.
+    await post(`sales/${second.id}/confirm`, pay).expect(409);
+    await sale(quote.id as string).expect(409);
+    const list = (await get('quotes').expect(200)).body as Body;
+    expect((list.items as Body[]).find((q) => q.id === quote.id)).toMatchObject(
+      { saleId: first.id },
+    );
+  });
+
   it('cambia precios en bloque con vista previa y sin aplicarse dos veces', async () => {
     const price = async () =>
       (
@@ -911,6 +967,27 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     });
     expect(Number((await idle())!.value)).toBe(30);
     await get('product-insights?days=1').expect(400);
+  });
+
+  it('clasifica los artículos en A, B y C con su rotación y días de stock', async () => {
+    const report = (await get('abc?days=30').expect(200)).body as Body;
+    const items = report.items as Body[];
+    expect(items.length).toBeGreaterThan(0);
+    // De mayor a menor venta, las clases nunca vuelven atrás y el aporte suma ~100 %.
+    const order = items.map((i) => i.abc as string).join('');
+    expect(order).toMatch(/^A+B*C*$/);
+    const share = items.reduce((sum, i) => sum + Number(i.share), 0);
+    expect(share).toBeGreaterThan(99);
+    expect(share).toBeLessThan(101);
+    const bread = items.find((i) => i.sku === 'PAN')!;
+    expect(bread).toBeDefined();
+    expect(Number(bread.units)).toBeGreaterThan(0);
+    expect(bread.stock).toBeDefined();
+    const summary = report.summary as Body;
+    expect(Number(summary.a) + Number(summary.b) + Number(summary.c)).toBe(
+      items.length,
+    );
+    await get('abc?days=1').expect(400);
   });
 
   it('registra un gasto fijo una sola vez al mes', async () => {
@@ -1437,6 +1514,35 @@ describe('Importación, ganancia y sugerencia de compra', () => {
     await post(`sales/${sale.id}/confirm`, {
       payments: [{ methodId: rewardsMethod.id, amount: '10.00' }],
     }).expect(400);
+
+    // Niveles: gastar S/ 40 sube al cliente a Plata y toda su compra rinde 10 %.
+    await patch('settings', {
+      loyaltyTiers: [
+        { name: 'Oro', minSpent: '100', rate: '15' },
+        { name: 'Plata', minSpent: '40', rate: '10' },
+      ],
+    }).expect(200);
+    await patch('settings', {
+      loyaltyTiers: [
+        { name: 'A', minSpent: '40', rate: '10' },
+        { name: 'B', minSpent: '40', rate: '12' },
+      ],
+    }).expect(400); // mismo gasto mínimo
+    current = await profile();
+    expect(current.rewards).toMatchObject({ rate: '5', tier: null });
+    expect(current.rewards.nextTier).toMatchObject({
+      name: 'Plata',
+      missing: '10',
+    });
+    expect((await buy('1')).status).toBe(201); // gasto neto: 40.00
+    current = await profile();
+    expect(current.rewards.tier).toMatchObject({ name: 'Plata', rate: '10' });
+    expect(current.rewards.nextTier).toMatchObject({
+      name: 'Oro',
+      missing: '60',
+    });
+    // 10 % de 40.00 = 4.00, menos 1.00 ya usado.
+    expect(current.rewards).toMatchObject({ earned: '4', balance: '3' });
   });
 
   it('aparta con adelanto, recibe otro abono y lo entrega cobrando solo el resto', async () => {

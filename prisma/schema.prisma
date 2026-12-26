@@ -84,6 +84,8 @@ model Customer {
   phone                 String?                @db.VarChar(40)
   consentAt             DateTime               @db.Timestamptz(3)
   archivedAt            DateTime?              @db.Timestamptz(3)
+  /// Se llena al borrar sus datos personales (el cliente queda como «Cliente anónimo»).
+  anonymizedAt          DateTime?              @db.Timestamptz(3)
   createdAt             DateTime               @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime               @updatedAt @db.Timestamptz(3)
   organization          Organization           @relation("Customer_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_organizationId_fkey")
@@ -98,6 +100,9 @@ model Customer {
   whatsappOptIn         Boolean                @default(false)
   birthday              DateTime?              @db.Date
   whatsappNotifications WhatsappNotification[] @relation("WhatsappNotification_customer_fkey")
+  /// Lista de precios propia del cliente; gana sobre la de su grupo.
+  priceListId           String?                @db.Uuid
+  priceList             PriceList?             @relation("Customer_priceList_fkey", fields: [organizationId, priceListId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_priceList_fkey")
   group                 CustomerGroup?         @relation("Customer_group_fkey", fields: [organizationId, groupId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Customer_group_fkey")
 
   @@unique([organizationId, id])
@@ -136,6 +141,9 @@ model Quote {
   total          Decimal   @db.Decimal(18, 4)
   lines          Json
   validUntil     DateTime  @db.Timestamptz(3)
+  /// Se llena al cobrar la venta que salió de esta cotización.
+  acceptedAt     DateTime? @db.Timestamptz(3)
+  saleId         String?   @db.Uuid
   createdAt      DateTime  @default(now()) @db.Timestamptz(3)
   branch         Branch    @relation("Quote_branch_fkey", fields: [organizationId, branchId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Quote_branch_fkey")
   customer       Customer? @relation("Quote_customer_fkey", fields: [organizationId, customerId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Quote_customer_fkey")
@@ -494,6 +502,8 @@ model CashMovement {
 }
 
 model Sale {
+  /// Cotización de la que viene esta venta (se marca aceptada al confirmarla).
+  quoteId         String?       @db.Uuid
   couponId        String?       @db.Uuid
   coupon          Coupon?       @relation("Sale_coupon_fkey", fields: [organizationId, couponId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "Sale_coupon_fkey")
   id              String        @id @default(uuid()) @db.Uuid
@@ -515,6 +525,10 @@ model Sale {
   total           Decimal       @default(0) @db.Decimal(18, 4)
   change          Decimal       @default(0) @db.Decimal(18, 4)
   credit          Decimal       @default(0) @db.Decimal(18, 4)
+  /// Propina cobrada con la venta; no forma parte del total ni lleva impuesto.
+  /// Encargado que aprobó con su PIN un descuento que el cajero no podía dar.
+  approvedById    String?       @db.Uuid
+  tip             Decimal       @default(0) @db.Decimal(18, 4)
   storeSnapshot   Json
   confirmedAt     DateTime?     @db.Timestamptz(3)
   createdAt       DateTime      @default(now()) @db.Timestamptz(3)
@@ -549,6 +563,10 @@ model SaleLine {
   gross          Decimal        @db.Decimal(18, 4)
   discount       Decimal        @db.Decimal(18, 4)
   tax            Decimal        @db.Decimal(18, 4)
+  /// Tasa de impuesto (%) con la que se calculó esta línea.
+  taxRate        Decimal        @default(0) @db.Decimal(7, 4)
+  /// Parte de `discount` que viene de un descuento de monto fijo sobre toda la venta.
+  extraDiscount  Decimal        @default(0) @db.Decimal(18, 4)
   total          Decimal        @db.Decimal(18, 4)
   sale           Sale           @relation(fields: [organizationId, saleId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict)
   variant        ProductVariant @relation("SaleLine_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "SaleLine_variant_fkey")
@@ -635,6 +653,8 @@ model CustomerGroup {
   archivedAt     DateTime?    @db.Timestamptz(3)
   organization   Organization @relation("CustomerGroup_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "CustomerGroup_organizationId_fkey")
   customers      Customer[]   @relation("Customer_group_fkey")
+  priceListId    String?      @db.Uuid
+  priceList      PriceList?   @relation("CustomerGroup_priceList_fkey", fields: [organizationId, priceListId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "CustomerGroup_priceList_fkey")
 
   @@unique([organizationId, id])
   @@unique([organizationId, name])
@@ -711,13 +731,20 @@ model Organization {
   coupons                        Coupon[]            @relation("Coupon_organizationId_fkey")
   catalogOrders                  CatalogOrder[]      @relation("CatalogOrder_organizationId_fkey")
   customerGroups                 CustomerGroup[]     @relation("CustomerGroup_organizationId_fkey")
+  priceLists                     PriceList[]         @relation("PriceList_organizationId_fkey")
+  promotions                     Promotion[]         @relation("Promotion_organizationId_fkey")
+  giftCards                      GiftCard[]          @relation("GiftCard_organizationId_fkey")
   combos                         Combo[]             @relation("Combo_organizationId_fkey")
   moneyPrecision                 Int                 @default(2)
   taxRate                        Decimal             @default(0) @db.Decimal(7, 4)
   taxIncluded                    Boolean             @default(false)
   discountLimit                  Decimal             @default(0) @db.Decimal(7, 4)
   loyaltyRate                    Decimal             @default(0) @db.Decimal(5, 2)
+  /// Niveles por lo gastado: [{ name, minSpent, rate }]; cada uno paga su % de puntos.
+  loyaltyTiers                   Json                @default("[]")
   dailyGoal                      Decimal?            @db.Decimal(18, 4)
+  /// Meta de ventas netas del mes; vacío = sin meta.
+  monthlyGoal                    Decimal?            @db.Decimal(18, 4)
   catalogSlug                    String?             @unique @db.VarChar(40)
   whatsappOrderUpdates           Boolean             @default(false)
   whatsappDebtReminders          Boolean             @default(false)
@@ -873,18 +900,20 @@ model User {
 }
 
 model Membership {
-  permissions    String[]           @default([])
-  id             String             @id @default(uuid()) @db.Uuid
-  organizationId String             @db.Uuid
-  userId         String             @db.Uuid
-  role           Role
-  allBranches    Boolean            @default(false)
-  createdAt      DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime           @updatedAt @db.Timestamptz(3)
-  revokedAt      DateTime?          @db.Timestamptz(3)
-  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  user           User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  branches       MembershipBranch[]
+  permissions     String[]           @default([])
+  id              String             @id @default(uuid()) @db.Uuid
+  organizationId  String             @db.Uuid
+  userId          String             @db.Uuid
+  role            Role
+  allBranches     Boolean            @default(false)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  revokedAt       DateTime?          @db.Timestamptz(3)
+  /// Hash del PIN con el que este encargado aprueba acciones de un cajero.
+  approvalPinHash String?
+  organization    Organization       @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  user            User               @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  branches        MembershipBranch[]
 
   @@unique([organizationId, id])
   @@unique([organizationId, userId])
@@ -956,6 +985,8 @@ model Product {
   lowStockThreshold Decimal          @default(0) @db.Decimal(18, 3)
   /// Servicio vendible (corte, consulta): se cobra como un artículo pero no tiene existencias.
   isService         Boolean          @default(false)
+  /// Impuesto propio del producto (%); vacío usa la tasa de la organización. 0 = exento.
+  taxRate           Decimal?         @db.Decimal(7, 4)
   imageUpdatedAt    DateTime?        @db.Timestamptz(3)
   image             ProductImage?    @relation("ProductImage_product_fkey")
   createdAt         DateTime         @default(now()) @db.Timestamptz(3)
@@ -973,6 +1004,8 @@ model Product {
 }
 
 model ProductVariant {
+  promotionItems            PromotionItem[]       @relation("PromotionItem_variant_fkey")
+  priceListItems            PriceListItem[]       @relation("PriceListItem_variant_fkey")
   name                      String                @default("Principal") @db.VarChar(120)
   archivedAt                DateTime?             @db.Timestamptz(3)
   id                        String                @id @default(uuid()) @db.Uuid
@@ -1342,4 +1375,100 @@ model Payslip {
   actor           User     @relation("Payslip_actorId_fkey", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Payslip_actorId_fkey")
 
   @@unique([organizationId, employeeId, month])
+}
+
+/// Lista de precios: fija el precio de ciertos artículos para quien la tenga asignada.
+model PriceList {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  name           String          @db.VarChar(80)
+  archivedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  organization   Organization    @relation("PriceList_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "PriceList_organizationId_fkey")
+  items          PriceListItem[] @relation("PriceListItem_list_fkey")
+  customers      Customer[]      @relation("Customer_priceList_fkey")
+  groups         CustomerGroup[] @relation("CustomerGroup_priceList_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, name])
+}
+
+model PriceListItem {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  priceListId    String         @db.Uuid
+  variantId      String         @db.Uuid
+  price          Decimal        @db.Decimal(18, 4)
+  list           PriceList      @relation("PriceListItem_list_fkey", fields: [organizationId, priceListId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PriceListItem_list_fkey")
+  variant        ProductVariant @relation("PriceListItem_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PriceListItem_variant_fkey")
+
+  @@unique([priceListId, variantId])
+}
+
+/// Promoción programada: PERCENT (% de descuento), BUY_X_PAY_Y (lleva X paga Y) o PRICE (precio especial).
+model Promotion {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  name           String          @db.VarChar(80)
+  kind           String          @db.VarChar(12)
+  percent        Decimal?        @db.Decimal(5, 2)
+  buyQty         Int?
+  payQty         Int?
+  specialPrice   Decimal?        @db.Decimal(18, 4)
+  validFrom      DateTime?       @db.Date
+  validUntil     DateTime?       @db.Date
+  /// Días de la semana (0 = domingo); vacío = todos.
+  weekdays       Int[]           @default([])
+  /// Franja «HH:MM» en la zona horaria de la tienda; vacío = todo el día.
+  startTime      String?         @db.VarChar(5)
+  endTime        String?         @db.VarChar(5)
+  archivedAt     DateTime?       @db.Timestamptz(3)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  organization   Organization    @relation("Promotion_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "Promotion_organizationId_fkey")
+  items          PromotionItem[] @relation("PromotionItem_promotion_fkey")
+
+  @@unique([organizationId, id])
+}
+
+model PromotionItem {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @db.Uuid
+  promotionId    String         @db.Uuid
+  variantId      String         @db.Uuid
+  promotion      Promotion      @relation("PromotionItem_promotion_fkey", fields: [organizationId, promotionId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PromotionItem_promotion_fkey")
+  variant        ProductVariant @relation("PromotionItem_variant_fkey", fields: [organizationId, variantId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "PromotionItem_variant_fkey")
+
+  @@unique([promotionId, variantId])
+}
+
+/// Tarjeta de regalo o vale: el saldo es la suma de sus movimientos.
+model GiftCard {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @db.Uuid
+  code           String             @db.VarChar(24)
+  initialAmount  Decimal            @db.Decimal(18, 4)
+  expiresAt      DateTime?          @db.Date
+  customerId     String?            @db.Uuid
+  createdAt      DateTime           @default(now()) @db.Timestamptz(3)
+  organization   Organization       @relation("GiftCard_organizationId_fkey", fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "GiftCard_organizationId_fkey")
+  movements      GiftCardMovement[] @relation("GiftCardMovement_card_fkey")
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, code])
+}
+
+/// Emisión (positiva) o uso (negativo) de una tarjeta de regalo; no se modifica.
+model GiftCardMovement {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  giftCardId     String   @db.Uuid
+  kind           String   @db.VarChar(10)
+  amount         Decimal  @db.Decimal(18, 4)
+  saleId         String?  @db.Uuid
+  actorId        String   @db.Uuid
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+  card           GiftCard @relation("GiftCardMovement_card_fkey", fields: [organizationId, giftCardId], references: [organizationId, id], onDelete: Restrict, onUpdate: Restrict, map: "GiftCardMovement_card_fkey")
+
+  @@index([organizationId, giftCardId])
+  @@index([organizationId, saleId])
 }

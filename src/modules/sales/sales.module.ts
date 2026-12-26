@@ -12,6 +12,10 @@ import { LayawaysController } from './controllers/layaways.controller';
 import { LayawaysService } from './services/layaways.service';
 import { CombosController } from './controllers/combos.controller';
 import { CombosService } from './services/combos.service';
+import { PromotionsController } from './controllers/promotions.controller';
+import { PromotionsService } from './services/promotions.service';
+import { GiftCardsController } from './controllers/gift-cards.controller';
+import { GiftCardsService } from './services/gift-cards.service';
 import { CouponsController } from './controllers/coupons.controller';
 import { CouponsService } from './services/coupons.service';
 import { SalesController } from './controllers/sales.controller';
@@ -26,6 +30,8 @@ import { SalesController } from './controllers/sales.controller';
   controllers: [
     SalesController,
     CombosController,
+    PromotionsController,
+    GiftCardsController,
     LayawaysController,
     CouponsController,
   ],
@@ -35,6 +41,8 @@ import { SalesController } from './controllers/sales.controller';
     SaleReturnsService,
     QuotesService,
     CombosService,
+    PromotionsService,
+    GiftCardsService,
     LayawaysService,
     CouponsService,
   ],
